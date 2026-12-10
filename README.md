@@ -10,30 +10,17 @@ I built this project in my own time, with public tools only. It uses the design 
 
 ## How it works
 
-```mermaid
-flowchart LR
-  subgraph app["Application repository"]
-    caller[".github/workflows/ci.yml<br/>uses: ...@vX.Y.Z"]
-  end
-  subgraph catalog["ci-templates (this repository)"]
-    lang["node.yml, python.yml<br/>java-maven.yml, go.yml"]
-    sec["security.yml<br/>secrets, SAST, SCA"]
-    cont["container.yml<br/>build, SBOM, scan, sign"]
-    gate["gate.yml"]
-    script["scripts/gate.py"]
-  end
-  caller --> lang & sec & cont
-  caller --> gate
-  gate --> script
-```
+![Architecture: an application calls the catalog, the scans report, one gate decides](docs/diagrams/architecture.drawio.png)
 
-The jobs of one application run in this order.
+The numbers in the diagram match the steps in its legend.
 
-```mermaid
-flowchart LR
-  lint --> test --> build["image build<br/>by digest"] --> scan["image scan<br/>SBOM"] --> sign["sign<br/>attest"] --> verify --> gate["hard gate<br/>blocks"] --> deploy["deploy<br/>(your job)"]
-  secrets["secret detection<br/>SAST, SCA"] --> gate
-```
+## What an application team sees
+
+This wireframe shows a GitHub Actions run of an application that calls the catalog: one card for each reusable workflow, the gate before the deploy job, the output of the gate when it passes and when it blocks, and the scan reports as artifacts. It is a wireframe, not a screenshot. For a real run, open the [latest self-test run](https://github.com/gcjk768/ci-templates/actions/workflows/ci.yml).
+
+![Wireframe of a GitHub Actions run that uses the catalog](docs/diagrams/github-wireframe.drawio.png)
+
+You can open the two `.drawio.png` files in [draw.io](https://app.diagrams.net) to change them. The diagram data is in the image.
 
 ## Quick start
 

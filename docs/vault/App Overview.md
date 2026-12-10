@@ -16,3 +16,5 @@ A catalog of reusable GitHub Actions workflows. An application calls it at a `vX
 - Rules: `docs/conventions.md`. Names: `docs/workflow-map.md`. Decisions: `docs/adr/`
 
 Home: <https://github.com/gcjk768/ci-templates>. See [[Roadmap]].
+
+Diagrams: `docs/diagrams/architecture.drawio.png`, `docs/diagrams/github-wireframe.drawio.png`.
