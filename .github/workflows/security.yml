@@ -1,0 +1,105 @@
+# security.yml (reusable workflow)
+#
+# What it does: runs the scans that apply to every language.
+#   secret-detection  Gitleaks on the full Git history. A secret fails the job.
+#   sast              Semgrep on the source code. Reports only.
+#   sca               Trivy on the dependency files. Reports only.
+#   The reports go to artifacts. The gate workflow reads them and decides.
+# Inputs:
+#   app-name        required  Short name of the application. Part of the artifact names.
+#   app-dir         "."       Folder of the application.
+#   semgrep-config  "p/default"  Semgrep rule set, or the path of a rule file.
+# Outputs (artifacts): scan-<app-name>-gitleaks, scan-<app-name>-semgrep,
+#   scan-<app-name>-trivy-fs.
+# Permissions that the caller job gives: contents: read.
+# Example:
+#   security:
+#     uses: gcjk768/ci-templates/.github/workflows/security.yml@v1.0.0
+#     with:
+#       app-name: my-app
+---
+name: security
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Short name of the application. Part of the artifact names.
+        type: string
+        required: true
+      app-dir:
+        description: Folder of the application.
+        type: string
+        default: "."
+      semgrep-config:
+        description: Semgrep rule set, or the path of a rule file.
+        type: string
+        default: "p/default"
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_GITLEAKS: "zricethezav/gitleaks:v8.30.1"
+  IMAGE_SEMGREP: "semgrep/semgrep:1.189.0"
+  IMAGE_TRIVY: "aquasec/trivy:0.77.0"
+  APP_DIR: ${{ inputs.app-dir }}
+
+jobs:
+  secret-detection:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gitleaks, full history
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$IMAGE_GITLEAKS" \
+            git --no-banner --redact --report-format json --report-path gitleaks.json --exit-code 1 .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: scan-${{ inputs.app-name }}-gitleaks
+          path: gitleaks.json
+          if-no-files-found: error
+
+  sast:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep
+        env:
+          SEMGREP_CONFIG: ${{ inputs.semgrep-config }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$IMAGE_SEMGREP" \
+            semgrep scan --config "$SEMGREP_CONFIG" --metrics=off --json-output=semgrep.json "$APP_DIR"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: scan-${{ inputs.app-name }}-semgrep
+          path: semgrep.json
+          if-no-files-found: error
+
+  sca:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy, dependencies
+        run: |
+          trivy() {
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e TRIVY_CACHE_DIR=/tmp/trivy \
+              -e TRIVY_NO_PROGRESS=true -v "$PWD:/src" -w /src "$IMAGE_TRIVY" "$@"
+          }
+          trivy fs --scanners vuln --format json --output trivy-fs.json "$APP_DIR"
+          trivy convert --format table trivy-fs.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: scan-${{ inputs.app-name }}-trivy-fs
+          path: trivy-fs.json
+          if-no-files-found: error

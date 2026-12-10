@@ -1,0 +1,146 @@
+# go.yml (reusable workflow)
+#
+# What it does: lints, builds, tests and audits a Go module.
+#   lint  gofmt and golangci-lint.
+#   test  `go build`, then gotestsum with a JUnit report and a coverage report.
+#   sast  gosec. A finding fails the job.
+#   sca   govulncheck. A reachable vulnerability fails the job.
+# Inputs:
+#   app-name    required  Short name of the application.
+#   app-dir     "."       Folder of the Go module.
+#   image       "golang:1.27.5-bookworm"          Image of the jobs.
+#   lint-image  "golangci/golangci-lint:v2.16.0"  Image of the lint job.
+#   packages    "./..."   Package pattern that the jobs read (one pattern).
+# Outputs (artifacts): test-<app-name>-go (junit.xml, coverage.xml),
+#   report-<app-name>-gosec, report-<app-name>-govulncheck.
+# Permissions that the caller job gives: contents: read.
+# Example:
+#   go:
+#     uses: gcjk768/ci-templates/.github/workflows/go.yml@v1.0.0
+#     with:
+#       app-name: my-app
+---
+name: go
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Short name of the application. Part of the artifact names.
+        type: string
+        required: true
+      app-dir:
+        description: Folder of the Go module.
+        type: string
+        default: "."
+      image:
+        description: Image of the jobs.
+        type: string
+        default: "golang:1.27.5-bookworm"
+      lint-image:
+        description: Image of the lint job.
+        type: string
+        default: "golangci/golangci-lint:v2.16.0"
+      packages:
+        description: Packages that the jobs read.
+        type: string
+        default: "./..."
+
+permissions:
+  contents: read
+
+env:
+  GOTESTSUM_VERSION: "v1.13.0"
+  GOCOVER_COBERTURA_VERSION: "v1.5.0"
+  GOSEC_VERSION: "v2.30.0"
+  GOVULNCHECK_VERSION: "v1.10.0"
+  GOMODCACHE: /tmp/go-mod
+  GOFLAGS: "-buildvcs=false"
+  PACKAGES: ${{ inputs.packages }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.lint-image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          test -z "$unformatted" || { echo "::error::gofmt must format these files: $unformatted"; exit 1; }
+      - name: golangci-lint
+        run: golangci-lint run "$PACKAGES"
+
+  test:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/go-mod
+          key: go-test-${{ hashFiles(format('{0}/go.mod', inputs.app-dir), format('{0}/go.sum', inputs.app-dir)) }}
+      - run: go build "$PACKAGES"
+      - name: Test
+        run: |
+          go run "gotest.tools/gotestsum@$GOTESTSUM_VERSION" --junitfile junit.xml -- \
+            -coverprofile=coverage.out -covermode=atomic "$PACKAGES"
+          go tool cover -func=coverage.out | tee cover.txt
+          go run "github.com/boumenot/gocover-cobertura@$GOCOVER_COBERTURA_VERSION" < coverage.out > coverage.xml
+          echo "Go coverage: $(grep '^total:' cover.txt | awk '{print $NF}')" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: test-${{ inputs.app-name }}-go
+          path: |
+            ${{ inputs.app-dir }}/junit.xml
+            ${{ inputs.app-dir }}/coverage.xml
+
+  sast:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: gosec
+        run: go run "github.com/securego/gosec/v2/cmd/gosec@$GOSEC_VERSION" -fmt json -out gosec.json -stdout "$PACKAGES"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: report-${{ inputs.app-name }}-gosec
+          path: ${{ inputs.app-dir }}/gosec.json
+
+  sca:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: govulncheck
+        run: |
+          go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" "$PACKAGES" > govulncheck.txt 2>&1 || rc=$?
+          cat govulncheck.txt
+          exit "${rc:-0}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: report-${{ inputs.app-name }}-govulncheck
+          path: ${{ inputs.app-dir }}/govulncheck.txt

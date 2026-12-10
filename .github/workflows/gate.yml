@@ -1,0 +1,91 @@
+# gate.yml (reusable workflow)
+#
+# What it does: stops the pipeline when a scan report has a finding at or
+#   above the severity. The gate also stops when it cannot read a report:
+#   a gate that cannot read its input must not pass.
+#   Put the deploy job after this job with `needs`.
+# Inputs:
+#   app-name   required  The same name that the scan workflows got.
+#   severity   "CRITICAL"  Lowest severity that blocks: UNKNOWN, INFO, LOW,
+#                          MEDIUM, HIGH or CRITICAL.
+#   reports    "gitleaks.json semgrep.json trivy-fs.json"  Report files, with a
+#              space between them. Add trivy-image.json for a container.
+#   allowlist  ".scan-allowlist.yml"  Accepted findings, each with a reason and
+#              an expiry date. The file is optional.
+# Outputs (artifacts): gate-<app-name> with gate-result.json.
+# Permissions that the caller job gives: contents: read.
+# Example:
+#   gate:
+#     needs: [security, build]
+#     uses: gcjk768/ci-templates/.github/workflows/gate.yml@v1.0.0
+#     with:
+#       app-name: my-app
+---
+name: gate
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: The same name that the scan workflows got.
+        type: string
+        required: true
+      severity:
+        description: Lowest severity that blocks.
+        type: string
+        default: "CRITICAL"
+      reports:
+        description: Report files, with a space between them.
+        type: string
+        default: "gitleaks.json semgrep.json trivy-fs.json"
+      allowlist:
+        description: Path of the allowlist file in the repository of the caller.
+        type: string
+        default: ".scan-allowlist.yml"
+
+permissions:
+  contents: read
+
+env:
+  PYYAML_VERSION: "6.0.4"
+
+jobs:
+  hard-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # gate.py comes from the catalog, at the same commit as this workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .catalog
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: scan-${{ inputs.app-name }}-*
+          merge-multiple: true
+          path: .reports
+      - name: Hard gate
+        env:
+          GATE_SEVERITY: ${{ inputs.severity }}
+          GATE_REPORTS: ${{ inputs.reports }}
+          GATE_ALLOWLIST: ${{ inputs.allowlist }}
+        run: |
+          python3 -m pip install --quiet --user --break-system-packages "pyyaml==$PYYAML_VERSION"
+          cd .reports
+          rc=0
+          # shellcheck disable=SC2086  # the report list has one word for each file
+          python3 ../.catalog/scripts/gate.py --severity "$GATE_SEVERITY" --allowlist "../$GATE_ALLOWLIST" \
+            --output gate-result.json $GATE_REPORTS > gate.log 2>&1 || rc=$?
+          cat gate.log
+          { echo '### Hard gate'; echo '```'; cat gate.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: gate-${{ inputs.app-name }}
+          path: .reports/gate-result.json

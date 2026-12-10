@@ -1,0 +1,231 @@
+# container.yml (reusable workflow)
+#
+# What it does: builds, checks and signs a container image. After the build,
+#   each job uses the image by digest, not by tag, so the scan, the signature
+#   and the deploy use the same image.
+#   dockerfile-lint  Hadolint.
+#   build            BuildKit build and push to the GitHub container registry.
+#   sbom             CycloneDX SBOM of the pushed image (Trivy).
+#   image-scan       Trivy scan of the pushed image. Reports only; the gate decides.
+#   sign             Cosign keyless signature, SBOM attestation, and SLSA build
+#                    provenance. No key: GitHub gives the identity (OIDC).
+#   verify           Checks the signature and both attestations.
+# Inputs:
+#   app-name    required  Short name of the application.
+#   app-dir     "."       Build context.
+#   dockerfile  "Dockerfile"  Path below app-dir.
+#   image-name  ""        Image name without a tag. Empty: ghcr.io/<owner>/<repository>.
+#   hadolint-threshold  "error"
+# Outputs:
+#   image  The image as name@sha256:... Use it in the deploy job.
+#   Artifacts: scan-<app-name>-trivy-image, sbom-<app-name>.
+# Permissions that the caller job gives: contents: read, packages: write,
+#   id-token: write, attestations: write.
+# Note: a keyless signature writes the repository name and the commit to the
+#   public Sigstore transparency log.
+# Example:
+#   container:
+#     permissions:
+#       contents: read
+#       packages: write
+#       id-token: write
+#       attestations: write
+#     uses: gcjk768/ci-templates/.github/workflows/container.yml@v1.0.0
+#     with:
+#       app-name: my-app
+---
+name: container
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Short name of the application. Part of the artifact names.
+        type: string
+        required: true
+      app-dir:
+        description: Build context.
+        type: string
+        default: "."
+      dockerfile:
+        description: Path of the Dockerfile below app-dir.
+        type: string
+        default: "Dockerfile"
+      image-name:
+        description: Image name without a tag. Empty gives ghcr.io/<owner>/<repository>.
+        type: string
+        default: ""
+      hadolint-threshold:
+        description: Lowest Hadolint level that fails the job.
+        type: string
+        default: "error"
+    outputs:
+      image:
+        description: The image as name@sha256 digest.
+        value: ${{ jobs.build.outputs.image }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_HADOLINT: "hadolint/hadolint:v2.16.1-alpine"
+  IMAGE_BUILDKIT: "moby/buildkit:v0.35.1"
+  IMAGE_TRIVY: "aquasec/trivy:0.77.0"
+  COSIGN_VERSION: "v3.1.6"
+  APP_DIR: ${{ inputs.app-dir }}
+  DOCKERFILE: ${{ inputs.dockerfile }}
+
+jobs:
+  dockerfile-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hadolint
+        env:
+          THRESHOLD: ${{ inputs.hadolint-threshold }}
+        run: docker run --rm -i "$IMAGE_HADOLINT" hadolint --failure-threshold "$THRESHOLD" - < "$APP_DIR/$DOCKERFILE"
+
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      name: ${{ steps.push.outputs.name }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push
+        id: push
+        env:
+          IMAGE_NAME: ${{ inputs.image-name }}
+        run: |
+          name=$(echo "${IMAGE_NAME:-ghcr.io/$GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          tag="$(echo "$GITHUB_REF_NAME" | tr -c 'a-zA-Z0-9_.\n-' '-')-$GITHUB_RUN_NUMBER"
+          docker buildx create --use --driver docker-container --driver-opt "image=$IMAGE_BUILDKIT"
+          docker buildx build --push --provenance=false --tag "$name:$tag" \
+            --file "$APP_DIR/$DOCKERFILE" --metadata-file buildkit-metadata.json "$APP_DIR"
+          digest=$(sed -n 's/.*"containerimage.digest":[[:space:]]*"\([^"]*\)".*/\1/p' buildkit-metadata.json)
+          test -n "$digest" || { echo "::error::BuildKit did not report an image digest."; exit 1; }
+          { echo "name=$name"; echo "digest=$digest"; echo "image=$name@$digest"; } >> "$GITHUB_OUTPUT"
+          echo "Image: \`$name@$digest\` (tag \`$tag\`)" >> "$GITHUB_STEP_SUMMARY"
+
+  sbom:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: CycloneDX SBOM
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e TRIVY_CACHE_DIR=/tmp/trivy -e TRIVY_NO_PROGRESS=true \
+            -e TRIVY_USERNAME -e TRIVY_PASSWORD -v "$PWD:/out" -w /out "$IMAGE_TRIVY" \
+            image --format cyclonedx --output sbom.cdx.json "$IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sbom-${{ inputs.app-name }}
+          path: sbom.cdx.json
+          if-no-files-found: error
+
+  image-scan:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Trivy, image
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+        run: |
+          trivy() {
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e TRIVY_CACHE_DIR=/tmp/trivy -e TRIVY_NO_PROGRESS=true \
+              -e TRIVY_USERNAME -e TRIVY_PASSWORD -v "$PWD:/out" -w /out "$IMAGE_TRIVY" "$@"
+          }
+          trivy image --format json --output trivy-image.json "$IMAGE"
+          trivy convert --format table trivy-image.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: scan-${{ inputs.app-name }}-trivy-image
+          path: trivy-image.json
+          if-no-files-found: error
+
+  sign:
+    needs: [build, sbom]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sbom-${{ inputs.app-name }}
+      - name: Log in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Sign the image and attest the SBOM
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$IMAGE"
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ needs.build.outputs.name }}
+          subject-digest: ${{ needs.build.outputs.digest }}
+          push-to-registry: true
+
+  verify:
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Log in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Check the signature and the attestations
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+          # The workflow that signs is this file. `verify` accepts no other signer.
+          SIGNER_WORKFLOW: ${{ job.workflow_repository }}/${{ job.workflow_file_path }}
+        run: |
+          echo "Expected signer: $SIGNER_WORKFLOW"
+          identity="^https://github.com/${SIGNER_WORKFLOW}@"
+          issuer="https://token.actions.githubusercontent.com"
+          cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" "$IMAGE" > /dev/null
+          cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$identity" \
+            --certificate-oidc-issuer "$issuer" "$IMAGE" > /dev/null
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW"
+          echo "Signature, SBOM attestation and build provenance are valid for \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"

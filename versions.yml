@@ -1,0 +1,45 @@
+# versions.yml
+#
+# The one list of image tags, tool versions and action commits in the catalog.
+# A workflow cannot read this file at run time, so each workflow repeats the
+# values that it uses. scripts/check_catalog.py fails when a workflow has a
+# value that is different from this file.
+# Checked on 2026-12-10.
+---
+images:
+  IMAGE_GITLEAKS: "zricethezav/gitleaks:v8.30.1"
+  IMAGE_SEMGREP: "semgrep/semgrep:1.189.0"
+  IMAGE_TRIVY: "aquasec/trivy:0.77.0"
+  IMAGE_HADOLINT: "hadolint/hadolint:v2.16.1-alpine"
+  IMAGE_BUILDKIT: "moby/buildkit:v0.35.1"
+  IMAGE_ACTIONLINT: "rhysd/actionlint:1.7.12"
+  IMAGE_NODE: "node:22.24.0-bookworm-slim"
+  IMAGE_PYTHON: "python:3.12.16-slim-bookworm"
+  IMAGE_MAVEN: "maven:3.9.16-eclipse-temurin-21"
+  IMAGE_GOLANG: "golang:1.27.5-bookworm"
+  IMAGE_GOLANGCI: "golangci/golangci-lint:v2.16.0"
+
+tools:
+  RUFF_VERSION: "0.17.6"
+  MYPY_VERSION: "2.4.1"
+  BANDIT_VERSION: "1.9.4"
+  PIP_AUDIT_VERSION: "2.10.1"
+  PYYAML_VERSION: "6.0.4"
+  YAMLLINT_VERSION: "1.38.0"
+  PYTEST_VERSION: "9.2.0"
+  GOTESTSUM_VERSION: "v1.13.0"
+  GOCOVER_COBERTURA_VERSION: "v1.5.0"
+  GOSEC_VERSION: "v2.30.0"
+  GOVULNCHECK_VERSION: "v1.10.0"
+  MAVEN_CHECKSTYLE_VERSION: "3.6.0"
+  MAVEN_SPOTBUGS_VERSION: "4.10.5.0"
+  MAVEN_DEPENDENCY_CHECK_VERSION: "13.0.0"
+  COSIGN_VERSION: "v3.1.6"
+
+actions:
+  actions/checkout: "3d3c42e5aac5ba805825da76410c181273ba90b1"  # v7.0.1
+  actions/upload-artifact: "cf430e030ddbb5b0abf93d22962f4752f3646cd9"  # v7.0.2
+  actions/download-artifact: "9000827ccba6bdab643e8b6fd33ac0654aef8333"  # v8.0.2
+  actions/cache: "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"  # v6.1.0
+  sigstore/cosign-installer: "881c63bd87e38389154debd8331404ce7ca8a3ab"  # v4.1.4
+  actions/attest-build-provenance: "4d101475d8b20a2381f78447822ac1eab6504dd8"  # v4.2.2

@@ -1,23 +1,141 @@
-# This repository is a mirror of the GitLab project, where the real pipeline
-# runs. This workflow repeats the checks that need no GitLab runner.
+# Self-test of the catalog.
+# It lints the catalog and runs the unit tests of the scripts. Then it calls
+# each reusable workflow of this commit on a small application in fixtures/.
+# A broken workflow makes this run red.
+# Each fixture is also an example of a caller: language workflow, security
+# workflow, then the gate.
 ---
 name: self-test
 
 on:
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  IMAGE_ACTIONLINT: "rhysd/actionlint:1.7.12"
+  PYYAML_VERSION: "6.0.4"
+  PYTEST_VERSION: "9.2.0"
+  YAMLLINT_VERSION: "1.38.0"
+
 jobs:
-  self-test:
+  catalog-lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7.0.1
-      - run: pipx install yamllint==1.38.0
-      - run: python3 -m pip install --user --break-system-packages pyyaml==6.0.4 pytest==9.2.0
-      - run: yamllint --strict .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --quiet --user --break-system-packages "pyyaml==$PYYAML_VERSION" "pytest==$PYTEST_VERSION" "yamllint==$YAMLLINT_VERSION"
+      - run: python3 -m yamllint --strict .
+      - run: docker run --rm -v "$PWD:/repo" -w /repo "$IMAGE_ACTIONLINT" -color
       - run: python3 scripts/check_catalog.py
       - run: python3 -m pytest scripts/tests
+
+  # Node.js fixture
+  node:
+    uses: ./.github/workflows/node.yml
+    with:
+      app-name: fixture-node
+      app-dir: fixtures/node
+  node-security:
+    uses: ./.github/workflows/security.yml
+    with:
+      app-name: fixture-node
+      app-dir: fixtures/node
+  node-gate:
+    needs: [node, node-security]
+    uses: ./.github/workflows/gate.yml
+    with:
+      app-name: fixture-node
+
+  # Python fixture
+  python:
+    uses: ./.github/workflows/python.yml
+    with:
+      app-name: fixture-python
+      app-dir: fixtures/python
+      cov-source: app
+  python-security:
+    uses: ./.github/workflows/security.yml
+    with:
+      app-name: fixture-python
+      app-dir: fixtures/python
+  python-gate:
+    needs: [python, python-security]
+    uses: ./.github/workflows/gate.yml
+    with:
+      app-name: fixture-python
+
+  # Java (Maven) fixture
+  java:
+    uses: ./.github/workflows/java-maven.yml
+    with:
+      app-name: fixture-java
+      app-dir: fixtures/java-maven
+  java-security:
+    uses: ./.github/workflows/security.yml
+    with:
+      app-name: fixture-java
+      app-dir: fixtures/java-maven
+  java-gate:
+    needs: [java, java-security]
+    uses: ./.github/workflows/gate.yml
+    with:
+      app-name: fixture-java
+
+  # Go fixture, with a container: build, SBOM, scan, signature, verification.
+  go:
+    uses: ./.github/workflows/go.yml
+    with:
+      app-name: fixture-go
+      app-dir: fixtures/go
+  go-security:
+    uses: ./.github/workflows/security.yml
+    with:
+      app-name: fixture-go
+      app-dir: fixtures/go
+  go-container:
+    needs: go
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/container.yml
+    with:
+      app-name: fixture-go
+      app-dir: fixtures/go
+      image-name: ghcr.io/${{ github.repository }}/fixture-go
+  go-gate:
+    needs: [go, go-security, go-container]
+    uses: ./.github/workflows/gate.yml
+    with:
+      app-name: fixture-go
+      reports: "gitleaks.json semgrep.json trivy-fs.json trivy-image.json"
+
+  # The gate must block. This job gives the gate a report with a critical
+  # finding and fails if the gate passes.
+  gate-blocks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A critical finding must give exit code 1
+        run: |
+          cat > planted.json <<'EOF'
+          {"SchemaVersion": 2, "ArtifactName": ".", "Results": [{"Vulnerabilities": [
+            {"VulnerabilityID": "CVE-0000-0000", "Severity": "CRITICAL", "PkgName": "demo", "InstalledVersion": "1.0.0"}
+          ]}]}
+          EOF
+          rc=0
+          python3 scripts/gate.py planted.json || rc=$?
+          test "$rc" -eq 1 || { echo "::error::The gate did not block a critical finding (exit code $rc)."; exit 1; }
+      - name: A missing report must give exit code 2
+        run: |
+          rc=0
+          python3 scripts/gate.py missing.json || rc=$?
+          test "$rc" -eq 2 || { echo "::error::The gate passed without a report (exit code $rc)."; exit 1; }

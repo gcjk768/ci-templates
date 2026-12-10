@@ -64,6 +64,18 @@ def test_finding_below_threshold_does_not_block(tmp_path):
     assert not run([report], "HIGH")["passed"]
 
 
+def test_semgrep_native_report(tmp_path):
+    def semgrep(severity):
+        result = {"check_id": "rule.x", "path": "a.py", "start": {"line": 3}, "extra": {"severity": severity}}
+        return write(tmp_path, "semgrep.json", {"version": "1.0", "results": [result], "errors": [], "paths": {}})
+
+    assert run([semgrep("ERROR")], "HIGH")["blocking"][0]["ids"] == ["rule.x"]  # ERROR counts as HIGH
+    assert run([semgrep("ERROR")], "CRITICAL")["passed"]
+    assert not run([semgrep("CRITICAL")], "CRITICAL")["passed"]
+    assert run([semgrep("WARNING")], "HIGH")["passed"]
+    assert run([write(tmp_path, "semgrep.json", {"results": [], "errors": []})])["passed"]
+
+
 def test_every_secret_blocks(tmp_path):
     report = write(tmp_path, "gitleaks.json", [{"RuleID": "generic-api-key", "File": "a.py", "Fingerprint": "abc:a.py:generic-api-key:1"}])
     assert not run([report])["passed"]

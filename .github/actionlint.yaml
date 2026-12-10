@@ -1,0 +1,6 @@
+---
+# actionlint 1.7.12 does not know the job.workflow_* properties yet.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - property "workflow_(repository|sha|file_path)" is not defined

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hard gate: stop the pipeline when a scan report has a finding at or above a severity.
 
-Reads three report shapes:
+Reads four report shapes:
+  - Semgrep native JSON: {"results": [{"check_id": ..., "extra": {"severity": ...}}], "errors": [...]}
   - GitLab security report (Semgrep --gitlab-sast-output, Trivy gitlab.tpl): {"vulnerabilities": [...]}
   - Trivy native JSON: {"SchemaVersion": 2, "Results": [{"Vulnerabilities": [...]}]}
   - Gitleaks native JSON: [{"RuleID": ..., "Fingerprint": ...}]  (every secret counts as CRITICAL)
@@ -23,6 +24,7 @@ import sys
 from pathlib import Path
 
 SEVERITIES = ["UNKNOWN", "INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
+SEMGREP_SEVERITY = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}  # older rule levels
 
 
 class CannotCheck(Exception):
@@ -52,6 +54,16 @@ def load_findings(path: Path) -> list[dict]:
         return [
             _finding(name, [f.get("Fingerprint"), f.get("RuleID")], "CRITICAL", f"{f.get('RuleID')} in {f.get('File')}")
             for f in data
+        ]
+    if isinstance(data, dict) and isinstance(data.get("results"), list) and "errors" in data:  # Semgrep
+        return [
+            _finding(
+                name,
+                [r.get("check_id")],
+                SEMGREP_SEVERITY.get(sev := str(r.get("extra", {}).get("severity", "")).upper(), sev),
+                f"{r.get('path')}:{r.get('start', {}).get('line')}",
+            )
+            for r in data["results"]
         ]
     if isinstance(data, dict) and isinstance(data.get("vulnerabilities"), list):  # GitLab report
         return [

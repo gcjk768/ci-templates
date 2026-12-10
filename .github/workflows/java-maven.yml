@@ -1,0 +1,169 @@
+# java-maven.yml (reusable workflow)
+#
+# What it does: lints, tests and audits a Java application that uses Maven.
+#   The plugin versions are in this file, so lint, SAST and SCA need no plugin
+#   entry in the pom.xml.
+#   lint              Checkstyle.
+#   test              `mvn verify` with Surefire and JaCoCo reports, and the jar.
+#   sast              SpotBugs.
+#   dependency-check  OWASP Dependency-Check. Asleep until the repository
+#                     variable DEPENDENCY_CHECK_ENABLED is "true", because it
+#                     needs an NVD API key. Trivy (security.yml) is the default SCA.
+# Inputs:
+#   app-name           required  Short name of the application.
+#   app-dir            "."       Folder of the application.
+#   image              "maven:3.9.16-eclipse-temurin-21"  Image of the jobs.
+#   checkstyle-config  "google_checks.xml"
+#   fail-on-cvss       "7"  Lowest CVSS score that fails Dependency-Check.
+# Secrets:
+#   NVD_API_KEY  only for dependency-check.
+# Outputs (artifacts): test-<app-name>-java (Surefire XML, jacoco.xml),
+#   build-<app-name>-jar, report-<app-name>-spotbugs,
+#   report-<app-name>-dependency-check.
+# The test job needs the JaCoCo plugin in the pom.xml (see fixtures/java-maven).
+# Permissions that the caller job gives: contents: read.
+# Example:
+#   java:
+#     uses: gcjk768/ci-templates/.github/workflows/java-maven.yml@v1.0.0
+#     with:
+#       app-name: my-app
+---
+name: java-maven
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Short name of the application. Part of the artifact names.
+        type: string
+        required: true
+      app-dir:
+        description: Folder of the application.
+        type: string
+        default: "."
+      image:
+        description: Image of the jobs.
+        type: string
+        default: "maven:3.9.16-eclipse-temurin-21"
+      checkstyle-config:
+        description: Checkstyle configuration.
+        type: string
+        default: "google_checks.xml"
+      fail-on-cvss:
+        description: Lowest CVSS score that fails Dependency-Check.
+        type: string
+        default: "7"
+    secrets:
+      NVD_API_KEY:
+        description: Key for the NVD data download. Only for dependency-check.
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  MAVEN_CHECKSTYLE_VERSION: "3.6.0"
+  MAVEN_SPOTBUGS_VERSION: "4.10.5.0"
+  MAVEN_DEPENDENCY_CHECK_VERSION: "13.0.0"
+  MAVEN_ARGS: "-B -ntp -Dmaven.repo.local=/tmp/m2"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/m2
+          key: maven-lint-${{ hashFiles(format('{0}/pom.xml', inputs.app-dir)) }}
+      - name: Checkstyle
+        env:
+          CHECKSTYLE_CONFIG: ${{ inputs.checkstyle-config }}
+        run: |
+          mvn "org.apache.maven.plugins:maven-checkstyle-plugin:${MAVEN_CHECKSTYLE_VERSION}:check" \
+            "-Dcheckstyle.config.location=${CHECKSTYLE_CONFIG}"
+
+  test:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/m2
+          key: maven-test-${{ hashFiles(format('{0}/pom.xml', inputs.app-dir)) }}
+      - run: mvn verify
+      - name: Coverage summary
+        run: |
+          awk -F"," 'NR>1 { total += $4 + $5; covered += $5 } END { if (total > 0) print "Java coverage: " 100*covered/total " %" }' \
+            target/site/jacoco/jacoco.csv | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: test-${{ inputs.app-name }}-java
+          path: |
+            ${{ inputs.app-dir }}/target/surefire-reports/TEST-*.xml
+            ${{ inputs.app-dir }}/target/site/jacoco/jacoco.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: build-${{ inputs.app-name }}-jar
+          path: ${{ inputs.app-dir }}/target/*.jar
+
+  sast:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/m2
+          key: maven-sast-${{ hashFiles(format('{0}/pom.xml', inputs.app-dir)) }}
+      - name: SpotBugs
+        run: mvn -DskipTests compile "com.github.spotbugs:spotbugs-maven-plugin:${MAVEN_SPOTBUGS_VERSION}:check"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: report-${{ inputs.app-name }}-spotbugs
+          path: ${{ inputs.app-dir }}/target/spotbugsXml.xml
+
+  dependency-check:
+    # Asleep until the repository variable DEPENDENCY_CHECK_ENABLED is "true".
+    if: vars.DEPENDENCY_CHECK_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OWASP Dependency-Check
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          FAIL_ON_CVSS: ${{ inputs.fail-on-cvss }}
+        run: |
+          test -n "$NVD_API_KEY" || { echo "::error::The secret NVD_API_KEY is empty. Set it, or set DEPENDENCY_CHECK_ENABLED to false."; exit 1; }
+          mvn "org.owasp:dependency-check-maven:${MAVEN_DEPENDENCY_CHECK_VERSION}:check" \
+            "-DnvdApiKey=${NVD_API_KEY}" -Dformats=JSON,HTML "-DfailBuildOnCVSS=${FAIL_ON_CVSS}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: report-${{ inputs.app-name }}-dependency-check
+          path: ${{ inputs.app-dir }}/target/dependency-check-report.*

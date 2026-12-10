@@ -1,0 +1,179 @@
+# python.yml (reusable workflow)
+#
+# What it does: lints, tests and audits a Python application that uses pip
+#   and a requirements file.
+#   lint  Ruff (check and format) and mypy.
+#   test  pytest with a JUnit report and a coverage report.
+#   sast  Bandit. A finding at or above bandit-level fails the job.
+#   sca   pip-audit. A known vulnerability fails the job.
+# Inputs:
+#   app-name          required  Short name of the application.
+#   app-dir           "."       Folder of the application.
+#   image             "python:3.12.16-slim-bookworm"  Image of the jobs.
+#   requirements      "requirements.txt"      Run-time dependencies.
+#   dev-requirements  "requirements-dev.txt"  Test dependencies (pytest, pytest-cov).
+#   src               "."       Folder that Ruff, mypy and Bandit read.
+#   cov-source        "."       Package that the coverage report measures.
+#   bandit-exclude    "./tests,./.venv"
+#   bandit-level      "medium"  low, medium or high.
+# Outputs (artifacts): test-<app-name>-python (junit.xml, coverage.xml),
+#   report-<app-name>-bandit, report-<app-name>-pip-audit.
+# Permissions that the caller job gives: contents: read.
+# Example:
+#   python:
+#     uses: gcjk768/ci-templates/.github/workflows/python.yml@v1.0.0
+#     with:
+#       app-name: my-app
+---
+name: python
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Short name of the application. Part of the artifact names.
+        type: string
+        required: true
+      app-dir:
+        description: Folder of the application.
+        type: string
+        default: "."
+      image:
+        description: Image of the jobs.
+        type: string
+        default: "python:3.12.16-slim-bookworm"
+      requirements:
+        description: Requirements file with the run-time dependencies.
+        type: string
+        default: "requirements.txt"
+      dev-requirements:
+        description: Requirements file with the test dependencies.
+        type: string
+        default: "requirements-dev.txt"
+      src:
+        description: Folder that Ruff, mypy and Bandit read.
+        type: string
+        default: "."
+      cov-source:
+        description: Package that the coverage report measures.
+        type: string
+        default: "."
+      bandit-exclude:
+        description: Paths that Bandit does not read.
+        type: string
+        default: "./tests,./.venv"
+      bandit-level:
+        description: Lowest Bandit severity that fails the job.
+        type: string
+        default: "medium"
+
+permissions:
+  contents: read
+
+env:
+  RUFF_VERSION: "0.17.6"
+  MYPY_VERSION: "2.4.1"
+  BANDIT_VERSION: "1.9.4"
+  PIP_AUDIT_VERSION: "2.10.1"
+  PIP_CACHE_DIR: /tmp/pip-cache
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_ROOT_USER_ACTION: ignore
+  REQUIREMENTS: ${{ inputs.requirements }}
+  DEV_REQUIREMENTS: ${{ inputs.dev-requirements }}
+  SRC: ${{ inputs.src }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/pip-cache
+          key: pip-lint-${{ hashFiles(format('{0}/{1}', inputs.app-dir, inputs.requirements)) }}
+      - run: pip install -r "$REQUIREMENTS" "ruff==$RUFF_VERSION" "mypy==$MYPY_VERSION"
+      - run: ruff check --output-format github "$SRC"
+      - run: ruff format --check "$SRC"
+      - run: mypy "$SRC"
+
+  test:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /tmp/pip-cache
+          key: pip-test-${{ hashFiles(format('{0}/{1}', inputs.app-dir, inputs.requirements), format('{0}/{1}', inputs.app-dir, inputs.dev-requirements)) }}
+      - run: pip install -r "$REQUIREMENTS" -r "$DEV_REQUIREMENTS"
+      - name: pytest
+        env:
+          COV_SOURCE: ${{ inputs.cov-source }}
+        run: |
+          python -m pytest --junitxml=junit.xml --cov="$COV_SOURCE" --cov-report=term --cov-report=xml:coverage.xml > pytest.log 2>&1 || rc=$?
+          cat pytest.log
+          { echo '### Python tests'; echo '```'; grep -E '^(TOTAL|=+ .* in )' pytest.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "${rc:-0}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: test-${{ inputs.app-name }}-python
+          path: |
+            ${{ inputs.app-dir }}/junit.xml
+            ${{ inputs.app-dir }}/coverage.xml
+
+  sast:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    env:
+      BANDIT_EXCLUDE: ${{ inputs.bandit-exclude }}
+      BANDIT_LEVEL: ${{ inputs.bandit-level }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pip install "bandit==$BANDIT_VERSION"
+      - name: Bandit
+        run: |
+          bandit -r "$SRC" -x "$BANDIT_EXCLUDE" --severity-level "$BANDIT_LEVEL" --exit-zero -f json -o bandit.json
+          bandit -r "$SRC" -x "$BANDIT_EXCLUDE" --severity-level "$BANDIT_LEVEL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: report-${{ inputs.app-name }}-bandit
+          path: ${{ inputs.app-dir }}/bandit.json
+
+  sca:
+    runs-on: ubuntu-24.04
+    container: ${{ inputs.image }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pip install "pip-audit==$PIP_AUDIT_VERSION"
+      - name: pip-audit
+        run: |
+          pip-audit -r "$REQUIREMENTS" -f json -o pip-audit.json || true
+          pip-audit -r "$REQUIREMENTS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: report-${{ inputs.app-name }}-pip-audit
+          path: ${{ inputs.app-dir }}/pip-audit.json

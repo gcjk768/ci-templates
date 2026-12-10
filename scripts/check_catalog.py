@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-lint for the catalog. Each check keeps one known template defect from coming back.
+"""Self-lint for the catalog. Each check keeps one known pipeline defect from coming back.
 
 Run: python scripts/check_catalog.py [catalog-root]
 Exit codes: 0 no error, 1 at least one error.
@@ -7,230 +7,199 @@ Exit codes: 0 no error, 1 at least one error.
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 from pathlib import Path
 
 import yaml
 
-# The fixed stage order. A pipeline lists only the stages that have a job.
-STAGE_ORDER = [
-    ".pre", "lint", "build", "sast", "sca", "test", "package", "image-scan", "sign", "iac",
-    "deploy-sit", "dast", "deploy-uat", "gate", "deploy-prd", "release", ".post",
-]  # fmt: skip
-GLOBAL_KEYS = {"include", "variables", "stages", "workflow", "default", "spec"}
-HELPER_FILE = "templates/base/common.yml"  # script fragments, not jobs
-HEADER_PARTS = ["What it does", "Required variables", "Optional variables", "Outputs", "Example consumer job"]
-PREDEFINED = re.compile(r"^(CI|GITLAB)_|^(CI|HOME|TMPDIR|PATH|PWD)$")
-VAR_USE = re.compile(r"\$\{?([A-Z][A-Z0-9_]+)")
-VAR_SET = re.compile(r"\b([A-Z][A-Z0-9_]+)=")
-SEMVER_REF = re.compile(r"^v\d+\.\d+\.\d+$")
+HEADER_PARTS = ["What it does", "Inputs", "Outputs", "Permissions", "Example"]
+SHA_PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+RELEASE_REF = re.compile(r"^(v\d+\.\d+\.\d+|[0-9a-f]{40})$")
+CATALOG_USES = re.compile(r"uses:\s*[\w.-]+/ci-templates/\.github/workflows/[\w.-]+@(\S+)")
+SKIP_DIRS = {".git", "node_modules", "target", ".gitlab-ci-local"}
 
 
-class Reference(list):
-    """A `!reference [.job, key]` tag."""
+def workflow_files(root: Path) -> dict[str, dict]:
+    paths = sorted((root / ".github" / "workflows").glob("*.yml"))
+    return {p.name: yaml.safe_load(p.read_text(encoding="utf-8")) or {} for p in paths}
 
 
-class Loader(yaml.SafeLoader):
-    pass
+def trigger(doc: dict) -> dict:
+    """The `on` section. YAML reads the key `on` as the boolean True."""
+    value = doc.get("on", doc.get(True)) or {}
+    return value if isinstance(value, dict) else {}
 
 
-Loader.add_constructor("!reference", lambda loader, node: Reference(loader.construct_sequence(node)))
+def reusable(doc: dict) -> bool:
+    return "workflow_call" in trigger(doc)
 
 
-def load(path: Path) -> dict:
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=Loader) or {}
+def steps(doc: dict):
+    for job_name, job in (doc.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            yield job_name, step
 
 
-def template_files(root: Path) -> dict[str, dict]:
-    return {p.relative_to(root).as_posix(): load(p) for p in sorted((root / "templates").rglob("*.yml"))}
+def text_files(root: Path):
+    for pattern in ("*.yml", "*.md"):
+        for path in root.rglob(pattern):
+            if not SKIP_DIRS.intersection(path.parts):
+                yield path
 
 
-def jobs(doc: dict) -> dict[str, dict]:
-    return {k: v for k, v in doc.items() if k not in GLOBAL_KEYS and isinstance(v, dict)}
-
-
-def closure(name: str, files: dict[str, dict], seen: set[str] | None = None) -> set[str]:
-    """The file and every file it includes with include:local."""
-    seen = seen if seen is not None else set()
-    if name in seen or name not in files:
-        return seen
-    seen.add(name)
-    includes = files[name].get("include") or []
-    for inc in includes if isinstance(includes, list) else [includes]:
-        local = inc.get("local") if isinstance(inc, dict) else inc
-        if local:
-            closure(str(local).lstrip("/"), files, seen)
-    return seen
-
-
-def resolve(job_name: str, scope: dict[str, dict]) -> dict:
-    """Merge a job with the jobs it extends (the child wins)."""
-    job = scope.get(job_name, {})
-    merged: dict = {}
-    parents = job.get("extends") or []
-    for parent in [parents] if isinstance(parents, str) else parents:
-        for key, value in resolve(parent, scope).items():
-            merged[key] = {**value} if isinstance(value, dict) else value
-    for key, value in job.items():
-        merged[key] = {**merged.get(key, {}), **value} if isinstance(value, dict) and isinstance(merged.get(key), dict) else value
-    return merged
-
-
-def references(node) -> list[Reference]:
-    if isinstance(node, Reference):
-        return [node]
-    if isinstance(node, dict):
-        return [r for v in node.values() for r in references(v)]
-    if isinstance(node, list):
-        return [r for v in node for r in references(v)]
-    return []
-
-
-def check_versions_file(root: Path) -> list[str]:
-    """Defects 3 and 5: the versions file holds variables only; every image has the prefix and a fixed tag."""
-    doc = load(root / "templates/base/versions.yml")
+def check_versions(root: Path) -> list[str]:
+    """One version of each image, tool and action in the catalog, and no `latest`."""
+    versions = yaml.safe_load((root / "versions.yml").read_text(encoding="utf-8")) or {}
+    pinned = {**(versions.get("images") or {}), **(versions.get("tools") or {})}
+    actions = versions.get("actions") or {}
     errors = []
-    if set(doc) != {"variables"}:
-        errors.append(f"versions.yml must contain only 'variables', found {sorted(doc)}")
-    for name, value in (doc.get("variables") or {}).items():
-        if isinstance(value, Reference):
-            errors.append(f"versions.yml {name} must not use !reference")
-        if not name.startswith("IMAGE_"):
-            continue
+    for name, value in (versions.get("images") or {}).items():
         tag = str(value).rsplit(":", 1)[-1] if ":" in str(value) else ""
-        if not str(value).startswith("${CI_IMAGE_PREFIX}"):
-            errors.append(f"versions.yml {name} must start with ${{CI_IMAGE_PREFIX}}")
         if not tag or tag == "latest" or "/" in tag:
             errors.append(f"versions.yml {name} must have a fixed tag, found '{value}'")
+    for name, doc in workflow_files(root).items():
+        envs = [doc.get("env") or {}] + [job.get("env") or {} for job in (doc.get("jobs") or {}).values()]
+        for env in envs:
+            for key, value in env.items():
+                if (key.startswith("IMAGE_") or key.endswith("_VERSION")) and pinned.get(key) != value:
+                    errors.append(f"{name}: {key} is '{value}', versions.yml has '{pinned.get(key)}'")
+        for key, spec in (trigger(doc).get("workflow_call", {}).get("inputs") or {}).items():
+            if (key == "image" or key.endswith("-image")) and spec.get("default") not in pinned.values():
+                errors.append(f"{name}: default of input '{key}' is not an image from versions.yml")
+        for job_name, job in (doc.get("jobs") or {}).items():
+            if "latest" in str(job.get("runs-on", "")):
+                errors.append(f"{name} {job_name}: runs-on must name a fixed runner version, not 'latest'")
+        for job_name, step in steps(doc):
+            uses = step.get("uses", "")
+            if "@" in uses and not uses.startswith("./"):
+                action, ref = uses.rsplit("@", 1)
+                if actions.get(action) != ref:
+                    errors.append(f"{name} {job_name}: {action}@{ref[:12]} is not the commit in versions.yml")
     return errors
 
 
-def check_jobs(root: Path) -> list[str]:
-    """Defects 1, 6 and 7: hidden jobs only, an image on every job, no job-level when, a gate that blocks."""
-    files = template_files(root)
+def check_actions_pinned(root: Path) -> list[str]:
+    """An action from a different repository is pinned to a full commit SHA, not to a tag or a branch."""
     errors = []
-    for name, doc in files.items():
-        scope = {k: v for f in closure(name, files) for k, v in jobs(files[f]).items()}
-        if "default" in doc:
-            errors.append(f"{name}: a template must not have a 'default' section")
-        for job_name, job in jobs(doc).items():
-            where = f"{name} {job_name}"
-            if not job_name.startswith("."):
-                errors.append(f"{where}: a template must contain hidden jobs only")
-            if "when" in job:
-                errors.append(f"{where}: a hidden job must not set job-level 'when'")
-            if "rules" in job or "stage" in job:
-                errors.append(f"{where}: the consumer job sets 'stage' and 'rules', not the template")
-            if job.get("allow_failure") is True and "gate" in job_name:
-                errors.append(f"{where}: a gate must not set allow_failure: true")
-            if name == HELPER_FILE or "script" not in job:
-                continue
-            image = resolve(job_name, scope).get("image")
-            image = image.get("name") if isinstance(image, dict) else image
-            if not image:
-                errors.append(f"{where}: a job with a script must have an image")
-            elif not re.fullmatch(r"\$IMAGE_[A-Z0-9_]+", str(image)):
-                errors.append(f"{where}: image must be an IMAGE_ variable from versions.yml, found '{image}'")
+    for name, doc in workflow_files(root).items():
+        for job_name, step in steps(doc):
+            uses = step.get("uses", "")
+            if uses and not uses.startswith("./") and not SHA_PINNED.match(uses):
+                errors.append(f"{name} {job_name}: pin '{uses}' to a full commit SHA")
     return errors
 
 
-def check_references(root: Path) -> list[str]:
-    """Defect 10: every !reference and extends target is in a file that the template includes."""
-    files = template_files(root)
+def check_permissions(root: Path) -> list[str]:
+    """Least privilege: the workflow default is read-only; a job asks for each write permission itself."""
     errors = []
-    for name, doc in files.items():
-        scope = {k: v for f in closure(name, files) for k, v in jobs(files[f]).items()}
-        for job_name, job in jobs(doc).items():
-            parents = job.get("extends") or []
-            targets = [(p, None) for p in ([parents] if isinstance(parents, str) else parents)]
-            targets += [(r[0], r[1] if len(r) > 1 else None) for r in references(job)]
-            for target, key in targets:
-                if target not in scope or (key and key not in scope[target]):
-                    errors.append(f"{name} {job_name}: '{target}{' ' + key if key else ''}' is not in an included file")
+    for name, doc in workflow_files(root).items():
+        permissions = doc.get("permissions")
+        if not isinstance(permissions, dict):
+            errors.append(f"{name}: set workflow-level 'permissions' as a map (not write-all, not missing)")
+        elif any(value == "write" for value in permissions.values()):
+            errors.append(f"{name}: workflow-level permissions must be read-only; give 'write' in the job that needs it")
+        for job_name, job in (doc.get("jobs") or {}).items():
+            if isinstance(job.get("permissions"), str):
+                errors.append(f"{name} {job_name}: list each permission; do not use '{job['permissions']}'")
     return errors
 
 
-def check_variables(root: Path) -> list[str]:
-    """Defect 6: a job reads a variable only when it has a default, a check_variable call or a GitLab value."""
-    files = template_files(root)
+def check_inputs(root: Path) -> list[str]:
+    """Each input has a description, a type, and a default unless it is required."""
     errors = []
-    for name, doc in files.items():
-        included = closure(name, files)
-        scope = {k: v for f in included for k, v in jobs(files[f]).items()}
-        global_vars = {k for f in included for k in (files[f].get("variables") or {})}
-        for job_name, job in jobs(doc).items():
-            full = resolve(job_name, scope)
-            text = json.dumps(full, default=list)
-            known = global_vars | set(full.get("variables") or {}) | set(full.get("id_tokens") or {}) | set(VAR_SET.findall(text))
-            for line in re.findall(r"check_variable ([A-Z0-9_ ]+)", text):
-                known |= set(line.split())
-            for var in sorted(set(VAR_USE.findall(text))):
-                if var not in known and not PREDEFINED.search(var):
-                    errors.append(f"{name} {job_name}: reads ${var}, which has no default and no check_variable")
+    for name, doc in workflow_files(root).items():
+        for key, spec in (trigger(doc).get("workflow_call", {}).get("inputs") or {}).items():
+            spec = spec or {}
+            if not spec.get("description") or not spec.get("type"):
+                errors.append(f"{name}: input '{key}' needs a description and a type")
+            if not spec.get("required") and "default" not in spec:
+                errors.append(f"{name}: input '{key}' needs a default, or 'required: true'")
+    return errors
+
+
+def check_no_injection(root: Path) -> list[str]:
+    """Script injection: a run step reads an input through an environment variable, not through ${{ }}."""
+    errors = []
+    for name, doc in workflow_files(root).items():
+        for job_name, step in steps(doc):
+            if "${{" in str(step.get("run", "")):
+                errors.append(f"{name} {job_name}: do not use ${{{{ }}}} in 'run'; pass the value with 'env'")
     return errors
 
 
 def check_flags(root: Path) -> list[str]:
-    """Defect 2: an _ENABLED flag is compared with "true" and with nothing else."""
+    """An _ENABLED flag is compared with 'true' and with nothing else."""
     errors = []
-    for path in [*root.rglob("*.yml"), *root.rglob("*.md")]:
-        if ".git" in path.parts or "node_modules" in path.parts:
-            continue
-        for flag, value in re.findall(r"\$(\w+_ENABLED)\s*[=!]=\s*[\"']([^\"']*)[\"']", path.read_text(encoding="utf-8")):
+    for path in text_files(root):
+        for flag, value in re.findall(r"(\w+_ENABLED)\s*[=!]=\s*[\"']([^\"']*)[\"']", path.read_text(encoding="utf-8")):
             if value != "true":
-                errors.append(f"{path.relative_to(root).as_posix()}: compare ${flag} with \"true\" only, found \"{value}\"")
+                errors.append(f"{path.relative_to(root).as_posix()}: compare {flag} with 'true' only, found '{value}'")
     return errors
 
 
 def check_pinned_refs(root: Path) -> list[str]:
-    """Defect 4: every example and every pipeline pins the catalog to a vX.Y.Z tag."""
+    """Every example calls the catalog at a vX.Y.Z tag or a commit SHA, not at a branch."""
     errors = []
-    for path in [*root.rglob("*.yml"), *root.rglob("*.md")]:
-        if ".git" in path.parts or "node_modules" in path.parts:
-            continue
-        for ref in re.findall(r"^[#\s-]*ref:\s*['\"]?([^'\"\s#]+)", path.read_text(encoding="utf-8"), flags=re.M):
-            if not SEMVER_REF.match(ref) and not ref.startswith("$"):
-                errors.append(f"{path.relative_to(root).as_posix()}: ref must be a vX.Y.Z tag, found '{ref}'")
+    for path in text_files(root):
+        for ref in CATALOG_USES.findall(path.read_text(encoding="utf-8")):
+            if not RELEASE_REF.match(ref):
+                errors.append(f"{path.relative_to(root).as_posix()}: call the catalog at a vX.Y.Z tag, found '@{ref}'")
+    return errors
+
+
+def check_gate(root: Path) -> list[str]:
+    """The gate blocks: no continue-on-error, and a caller job of the gate waits for the scans."""
+    errors = []
+    for name, doc in workflow_files(root).items():
+        for job_name, job in (doc.get("jobs") or {}).items():
+            is_gate = name == "gate.yml" or str(job.get("uses", "")).endswith("/gate.yml")
+            if is_gate and job.get("continue-on-error"):
+                errors.append(f"{name} {job_name}: a gate must not set continue-on-error")
+            if str(job.get("uses", "")).endswith("/gate.yml") and not job.get("needs"):
+                errors.append(f"{name} {job_name}: a gate job must wait for the scan jobs with 'needs'")
+        if name == "gate.yml":
+            for job_name, step in steps(doc):
+                if step.get("continue-on-error"):
+                    errors.append(f"{name} {job_name}: a gate step must not set continue-on-error")
+    return errors
+
+
+def check_local_uses(root: Path) -> list[str]:
+    """A local `uses: ./...` points to a file that exists."""
+    errors = []
+    for name, doc in workflow_files(root).items():
+        for job_name, job in (doc.get("jobs") or {}).items():
+            uses = str(job.get("uses", ""))
+            if uses.startswith("./") and not (root / uses[2:]).is_file():
+                errors.append(f"{name} {job_name}: '{uses}' does not exist")
     return errors
 
 
 def check_headers(root: Path) -> list[str]:
-    """Every template starts with a header comment that documents it."""
+    """Every reusable workflow starts with a header comment that documents it."""
     errors = []
-    for path in sorted((root / "templates").rglob("*.yml")):
-        header = path.read_text(encoding="utf-8").split("---", 1)[0]
-        if path.name == "versions.yml":
+    for name, doc in workflow_files(root).items():
+        if not reusable(doc):
             continue
+        header = (root / ".github" / "workflows" / name).read_text(encoding="utf-8").split("\n---", 1)[0]
         for part in HEADER_PARTS:
             if part not in header:
-                errors.append(f"{path.relative_to(root).as_posix()}: the header comment has no '{part}' part")
-    return errors
-
-
-def check_stage_order(root: Path) -> list[str]:
-    """Defects 8 and 9: stages keep the fixed order (image push before deploy, DAST after the SIT deploy)."""
-    errors = []
-    for path in sorted((root / "fixtures").glob("*/.gitlab-ci.yml")):
-        stages = load(path).get("stages") or []
-        unknown = [s for s in stages if s not in STAGE_ORDER]
-        if unknown:
-            errors.append(f"{path.relative_to(root).as_posix()}: unknown stage(s) {unknown}")
-        elif stages != sorted(stages, key=STAGE_ORDER.index):
-            errors.append(f"{path.relative_to(root).as_posix()}: stages are not in the fixed order")
+                errors.append(f"{name}: the header comment has no '{part}' part")
     return errors
 
 
 CHECKS = [
-    check_versions_file,
-    check_jobs,
-    check_references,
-    check_variables,
+    check_versions,
+    check_actions_pinned,
+    check_permissions,
+    check_inputs,
+    check_no_injection,
     check_flags,
     check_pinned_refs,
+    check_gate,
+    check_local_uses,
     check_headers,
-    check_stage_order,
 ]
 
 
