@@ -1,173 +1,146 @@
 # ci-templates
 
-[![GitLab pipeline](https://gitlab.com/gcjk768/ci-templates/badges/main/pipeline.svg)](https://gitlab.com/gcjk768/ci-templates/-/pipelines)
-[![GitHub self-test](https://github.com/gcjk768/ci-templates/actions/workflows/ci.yml/badge.svg)](https://github.com/gcjk768/ci-templates/actions/workflows/ci.yml)
+[![self-test](https://github.com/gcjk768/ci-templates/actions/workflows/ci.yml/badge.svg)](https://github.com/gcjk768/ci-templates/actions/workflows/ci.yml)
 
-The pipelines run on GitLab: <https://gitlab.com/gcjk768/ci-templates>. The GitHub repository is a mirror.
+A catalog of reusable GitHub Actions workflows. An application repository calls the catalog at a fixed tag and gets the lint, the tests, the security scans, a signed container image, and a gate that stops a release with critical findings.
 
-A GitLab CI/CD template catalog. An application repository includes the catalog at a fixed tag, then each pipeline job extends one hidden job. The catalog supplies the build, the tests, the security scans and a gate that stops a release with critical findings.
+The catalog tests itself. Each push runs every reusable workflow on the small applications in `fixtures/`. Open the [latest run](https://github.com/gcjk768/ci-templates/actions/workflows/ci.yml) to see the full pipeline.
 
-The catalog tests itself. Its pipeline starts one child pipeline for each sample application in `fixtures/`, with the templates of the commit under test.
-
-## Status
-
-| Phase | Content | State |
-| --- | --- | --- |
-| 1 | Base helpers, secret detection, SAST, SCA, Node.js, Python, Java (Maven), Go, container build, image scan, SBOM, signature, hard gate | Done |
-| 2 | Kotlin, .NET, Rust, PHP, Ruby, C and C++, Shell, static web, Gradle, IaC scans | Planned |
-| 3 | Deploy targets, DAST, performance tests | Planned |
-| 4 | Generator: one `cicd-spec.yaml` gives a full `.gitlab-ci.yml` and a report | Planned |
-| 5 | Presets: one file for each common application shape | Planned |
+I built this project in my own time, with public tools only. It uses the design of a pipeline template catalog that I built and operated at work: one shared catalog, fixed versions, scan jobs that report, and one gate that decides.
 
 ## How it works
 
 ```mermaid
 flowchart LR
   subgraph app["Application repository"]
-    ci[".gitlab-ci.yml<br/>include: project, ref: vX.Y.Z<br/>jobs: extends + stage"]
+    caller[".github/workflows/ci.yml<br/>uses: ...@vX.Y.Z"]
   end
   subgraph catalog["ci-templates (this repository)"]
-    base["templates/base<br/>versions, helpers"]
-    dev["templates/dev<br/>build, lint, test"]
-    sec["templates/sec<br/>secrets, SAST, SCA, image"]
-    ops["templates/ops<br/>hard gate"]
-    gate["scripts/gate.py"]
+    lang["node.yml, python.yml<br/>java-maven.yml, go.yml"]
+    sec["security.yml<br/>secrets, SAST, SCA"]
+    cont["container.yml<br/>build, SBOM, scan, sign"]
+    gate["gate.yml"]
+    script["scripts/gate.py"]
   end
-  ci --> dev & sec & ops
-  dev & sec & ops --> base
-  ops --> gate
+  caller --> lang & sec & cont
+  caller --> gate
+  gate --> script
 ```
 
-Stages have a fixed order. A pipeline lists only the stages that have a job.
+The jobs of one application run in this order.
 
 ```mermaid
 flowchart LR
-  pre[".pre<br/>secrets"] --> lint --> build --> sast --> sca --> test --> package["package<br/>image, SBOM"] --> scan["image-scan"] --> sign --> gate["gate<br/>blocks"] --> prd["deploy-prd<br/>manual"]
+  lint --> test --> build["image build<br/>by digest"] --> scan["image scan<br/>SBOM"] --> sign["sign<br/>attest"] --> verify --> gate["hard gate<br/>blocks"] --> deploy["deploy<br/>(your job)"]
+  secrets["secret detection<br/>SAST, SCA"] --> gate
 ```
 
 ## Quick start
 
-1. Add the catalog to the `.gitlab-ci.yml` of the application. Use a tag, not a branch.
+Add this file to an application repository as `.github/workflows/ci.yml`.
 
-   ```yaml
-   include:
-     - project: gcjk768/ci-templates
-       ref: v0.1.0
-       file:
-         - /templates/dev/python.yml
-         - /templates/sec/secret-detection.yml
-         - /templates/sec/sast.yml
-         - /templates/sec/sca.yml
-         - /templates/ops/gate.yml
+```yaml
+name: ci
 
-   variables:
-     CATALOG_PROJECT: gcjk768/ci-templates
-     CATALOG_REF: v0.1.0
+on:
+  push:
+    branches: [main]
 
-   stages: [lint, sast, sca, test, gate]
-   ```
+permissions:
+  contents: read
 
-2. Add one job for each step. A job extends a hidden job and sets only the stage.
+jobs:
+  python:
+    uses: gcjk768/ci-templates/.github/workflows/python.yml@v1.0.0
+    with:
+      app-name: my-app
 
-   ```yaml
-   secret-detection:
-     extends: .gitleaks-scan
-     stage: .pre
+  security:
+    uses: gcjk768/ci-templates/.github/workflows/security.yml@v1.0.0
+    with:
+      app-name: my-app
 
-   lint:
-     extends: .python-lint
-     stage: lint
+  gate:
+    needs: [python, security]
+    uses: gcjk768/ci-templates/.github/workflows/gate.yml@v1.0.0
+    with:
+      app-name: my-app
+```
 
-   sast-semgrep:
-     extends: .semgrep-sast
-     stage: sast
+Put the deploy job after `gate` with `needs: gate`. `.github/workflows/ci.yml` in this repository is a full example with four languages and a container.
 
-   sca-trivy:
-     extends: .trivy-fs-sca
-     stage: sca
+## Workflows
 
-   unit-test:
-     extends: .python-test
-     stage: test
-
-   hard-gate:
-     extends: .hard-gate
-     stage: gate
-     rules:
-       - if: $GATE_ENABLED == "true"
-   ```
-
-3. Push. Read the job logs and the report artifacts.
-
-Each folder in `fixtures/` is a full example. `docs/template-map.md` lists every hidden job.
-
-## What phase 1 contains
-
-| Area | Hidden jobs | Tool |
+| Workflow | Jobs | Tools |
 | --- | --- | --- |
-| Secret detection | `.gitleaks-scan` | Gitleaks, full Git history |
-| SAST | `.semgrep-sast` | Semgrep, GitLab SAST report |
-| SCA | `.trivy-fs-sca`, `.trivy-fs-license` | Trivy |
-| Node.js | `.node-build`, `.node-lint`, `.node-test`, `.node-sca` | npm, ESLint, Vitest or Jest, npm audit |
-| Python | `.python-build`, `.python-lint`, `.python-test`, `.python-sast`, `.python-sca` | pip, Ruff, mypy, pytest, Bandit, pip-audit |
-| Java | `.maven-build`, `.maven-lint`, `.maven-test`, `.maven-sast`, `.maven-dependency-check` | Maven, Checkstyle, JUnit, JaCoCo, SpotBugs, OWASP Dependency-Check |
-| Go | `.go-build`, `.go-lint`, `.go-test`, `.go-sast`, `.go-sca` | golangci-lint, gotestsum, gosec, govulncheck |
-| Container | `.hadolint`, `.buildkit-build`, `.trivy-image-scan`, `.trivy-image-sbom`, `.cosign-sign`, `.cosign-verify` | Hadolint, BuildKit rootless, Trivy, CycloneDX, Cosign keyless |
-| Gate | `.hard-gate` | `scripts/gate.py` |
+| `security.yml` | `secret-detection`, `sast`, `sca` | Gitleaks (full history), Semgrep, Trivy |
+| `node.yml` | `lint`, `build`, `test`, `sca` | npm, ESLint, Vitest or Jest, npm audit |
+| `python.yml` | `lint`, `test`, `sast`, `sca` | Ruff, mypy, pytest, Bandit, pip-audit |
+| `java-maven.yml` | `lint`, `test`, `sast`, `dependency-check` | Checkstyle, JUnit, JaCoCo, SpotBugs, OWASP Dependency-Check |
+| `go.yml` | `lint`, `test`, `sast`, `sca` | gofmt, golangci-lint, gotestsum, gosec, govulncheck |
+| `container.yml` | `dockerfile-lint`, `build`, `sbom`, `image-scan`, `sign`, `verify` | Hadolint, BuildKit, Trivy, CycloneDX, Cosign keyless, GitHub build provenance |
+| `gate.yml` | `hard-gate` | `scripts/gate.py` |
+
+`docs/workflow-map.md` lists each input and each artifact.
 
 ## Design rules
 
-- **Hidden jobs only.** A template never makes a visible job. The application decides the stage and the rules.
-- **Fixed versions.** Every image tag and tool version is in `templates/base/versions.yml`. No `latest`. One variable, `CI_IMAGE_PREFIX`, puts a registry mirror in front of every image.
-- **No long-lived cloud keys.** Cloud login and image signing use GitLab ID tokens (OIDC).
-- **The gate blocks.** `gate.py` exits with 1 for a finding at or above `GATE_SEVERITY`, and with 2 when it cannot read a report. An accepted finding needs a reason and an expiry date.
-- **Asleep, not removed.** A job that cannot run yet stays in the pipeline behind a guard variable. It starts when the variable has a value.
-- **A missing variable fails fast.** `check_variable` stops the job with a clear message.
+- **Fixed versions.** Each image has a version tag and each action has a full commit SHA. `versions.yml` is the one list. No `latest`.
+- **Least privilege.** The default permission of each workflow is `contents: read`. A job that writes (image push, signature) asks for that permission itself.
+- **No long-lived keys.** Image signing and build provenance use the GitHub OIDC token. The catalog has no secret of its own.
+- **No script injection.** A `run` step gets an input through an environment variable, not through `${{ }}`.
+- **The gate blocks.** `gate.py` exits with 1 for a finding at or above the severity, and with 2 when it cannot read a report. An accepted finding needs a reason and an expiry date.
+- **Same image from build to deploy.** After the build, each job uses the image by digest.
+- **Asleep, not removed.** A job that cannot run yet stays in the workflow behind a repository variable. It starts when the variable is `true`.
 
 `docs/conventions.md` gives the full list. `docs/adr/` gives the reason for each main decision.
 
 ## Defects that the self-tests prevent
 
-These defects are common in shared pipeline templates. `scripts/check_catalog.py` looks for each one in every pipeline, and `scripts/tests/test_check_catalog.py` proves that each check finds a planted copy of the defect.
+These defects are common in shared pipeline templates. `scripts/check_catalog.py` looks for each one in every workflow. `scripts/tests/test_check_catalog.py` proves that each check finds a planted copy of the defect.
 
-| No. | Defect | Check |
-| --- | --- | --- |
-| 1 | A gate that cannot block (`allow_failure: true`, or no exit code) | `check_jobs`, `test_gate.py` |
-| 2 | One flag compared with different values in different files | `check_flags` |
-| 3 | A versions file that needs a second file | `check_versions_file` |
-| 4 | An example that includes the catalog from a branch | `check_pinned_refs` |
-| 5 | An image without the common prefix, or with `latest` | `check_versions_file`, `check_jobs` |
-| 6 | A job with no image, or a variable with no default and no check | `check_jobs`, `check_variables` |
-| 7 | `when: manual` in a hidden job, which makes each rule manual | `check_jobs` |
-| 8 | Image push and deploy with no order | `check_stage_order` |
-| 9 | DAST before the deploy that it tests | `check_stage_order` |
-| 10 | A helper from a file that the template does not include | `check_references` |
+| Defect | Check |
+| --- | --- |
+| A gate that cannot block (`continue-on-error`, or no exit code) | `check_gate`, `test_gate.py`, job `gate-blocks` |
+| A gate that does not wait for the scans | `check_gate` |
+| One flag compared with different values in different files | `check_flags` |
+| The same tool with different versions in different workflows | `check_versions` |
+| An image or a runner with `latest` | `check_versions` |
+| An action pinned to a tag or a branch | `check_actions_pinned` |
+| An example that calls the catalog at a branch | `check_pinned_refs` |
+| A workflow with no `permissions`, or with write access for every job | `check_permissions` |
+| An input with no default and no description | `check_inputs` |
+| An input used directly in a shell script (script injection) | `check_no_injection` |
+| A call to a workflow file that does not exist | `check_local_uses` |
 
 ## Test the catalog
 
 ```bash
 pip install pyyaml pytest yamllint
 python -m pytest scripts/tests      # unit tests of the gate and the self-lint
-python scripts/check_catalog.py     # self-lint of every template
+python scripts/check_catalog.py     # self-lint of every workflow
 yamllint --strict .
-
-# Run a fixture pipeline on your computer (Docker is necessary).
-npx gitlab-ci-local --file fixtures/python/.gitlab-ci.yml
+docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 ```
-
-On GitLab, the pipeline in `.gitlab-ci.yml` does the same checks, then starts the four fixture pipelines.
 
 ## Repository layout
 
 ```
-templates/base/   versions.yml (all versions), common.yml (helpers)
-templates/dev/    build, lint and test jobs for each language; container build
-templates/sec/    secret detection, SAST, SCA, image scan, SBOM, signature
-templates/ops/    hard gate
-scripts/          gate.py, check_catalog.py, unit tests
-fixtures/         one small application for each language, with its pipeline
-docs/             conventions, template map, variables, ADRs
+.github/workflows/   reusable workflows, and ci.yml (the self-test)
+versions.yml         the one list of image tags, tool versions and action commits
+scripts/             gate.py, check_catalog.py, unit tests
+fixtures/            one small application for each language
+docs/                conventions, workflow map, ADRs
 ```
+
+## Status
+
+| Phase | Content | State |
+| --- | --- | --- |
+| 1 | Security scans, Node.js, Python, Java (Maven), Go, container build, SBOM, signature, hard gate | Done |
+| 2 | Kotlin, .NET, Rust, PHP, Ruby, C and C++, Shell, Gradle, IaC scans | Planned |
+| 3 | Deploy workflows with cloud OIDC, DAST, performance tests | Planned |
+| 4 | Generator: one spec file gives the caller workflow and a report | Planned |
 
 ## Licence
 

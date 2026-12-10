@@ -1,20 +1,20 @@
 # Changelog
 
-## v0.1.0 (2026-12-10)
+## v1.0.0 (2026-12-10)
 
-First version. Phase 1 of 5.
+First release. Reusable GitHub Actions workflows.
 
-Added:
-
-- `templates/base`: `versions.yml`, `common.yml` (`.log-start`, `.log-end`, `.check-variable`, `.registry-auth`, `.oidc-aws`, `.fetch-catalog-script`).
-- `templates/sec`: `.gitleaks-scan`, `.semgrep-sast`, `.trivy-fs-sca`, `.trivy-fs-license`, `.hadolint`, `.trivy-image-scan`, `.trivy-image-sbom`, `.cosign-sign`, `.cosign-verify`.
-- `templates/dev`: Node.js, Python, Java (Maven) and Go jobs; `.buildkit-build`.
-- `templates/ops`: `.hard-gate`.
-- `scripts/gate.py` and `scripts/check_catalog.py`, with unit tests.
-- One fixture application for each language, with a self-test pipeline.
+- `security.yml`: Gitleaks, Semgrep, Trivy.
+- `node.yml`, `python.yml`, `java-maven.yml`, `go.yml`: lint, test, SAST and SCA for each language.
+- `container.yml`: Hadolint, BuildKit build by digest, CycloneDX SBOM, Trivy image scan, Cosign keyless signature, SBOM attestation, SLSA build provenance, verification.
+- `gate.yml` and `scripts/gate.py`: the hard gate, with an allowlist that has expiry dates.
+- `scripts/check_catalog.py`: self-lint with ten checks. `versions.yml`: the one list of versions.
+- One fixture application for each language. `ci.yml` runs each workflow on the fixtures.
 
 Known limits:
 
-- No GitLab `secret_detection` and `dependency_scanning` report. Gitleaks and Trivy do not write these formats for these scans. The native JSON reports are artifacts.
-- OSV-Scanner is not in this version. Its image has no shell, so it cannot be the image of a GitLab job.
+- The findings do not go to the GitHub Security tab (no SARIF upload).
+- OSV-Scanner, Gradle and the other languages are not in this version.
 - Go 1.23 is at end of life. The catalog uses Go 1.27.
+
+History: the first commit of this repository has the same design as GitLab CI templates.

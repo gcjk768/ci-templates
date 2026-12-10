@@ -1,5 +1,3 @@
-# Local pipeline runs (gitlab-ci-local) and tool caches
-.gitlab-ci-local/
 .trivy-cache/
 .pip-cache/
 .npm/
@@ -19,7 +17,6 @@ junit.xml
 # Scan reports written by the jobs
 gitleaks.json
 semgrep.json
-gl-*.json
 trivy-*.json
 sbom.cdx.json
 npm-audit.json
