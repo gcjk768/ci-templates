@@ -9,7 +9,7 @@ These rules apply to every workflow in the catalog. `scripts/check_catalog.py` c
 3. Each workflow has the input `app-name`. The name is part of each artifact name, so two applications in one repository do not mix their reports.
 4. The workflow-level `permissions` are `contents: read`. A job that writes lists its permissions itself.
 5. A `run` step does not contain `${{ }}`. The step gets the value through `env`. This prevents script injection.
-6. A scan job writes its native report and uploads it as the artifact `scan-<app-name>-<tool>`. The gate reads these artifacts.
+6. A scan job writes its native report and uploads it as the artifact `scan__<app-name>__<tool>`. The gate reads these artifacts.
 7. A workflow starts with a header comment: what it does, inputs, outputs, the permissions that the caller gives, and an example.
 
 ## Versions

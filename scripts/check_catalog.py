@@ -31,6 +31,11 @@ def trigger(doc: dict) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def call_inputs(doc: dict) -> dict:
+    """The inputs of a reusable workflow. A bare `workflow_call:` has none."""
+    return (trigger(doc).get("workflow_call") or {}).get("inputs") or {}
+
+
 def reusable(doc: dict) -> bool:
     return "workflow_call" in trigger(doc)
 
@@ -64,8 +69,8 @@ def check_versions(root: Path) -> list[str]:
             for key, value in env.items():
                 if (key.startswith("IMAGE_") or key.endswith("_VERSION")) and pinned.get(key) != value:
                     errors.append(f"{name}: {key} is '{value}', versions.yml has '{pinned.get(key)}'")
-        for key, spec in (trigger(doc).get("workflow_call", {}).get("inputs") or {}).items():
-            if (key == "image" or key.endswith("-image")) and spec.get("default") not in pinned.values():
+        for key, spec in call_inputs(doc).items():
+            if (key == "image" or key.endswith("-image")) and (spec or {}).get("default") not in pinned.values():
                 errors.append(f"{name}: default of input '{key}' is not an image from versions.yml")
         for job_name, job in (doc.get("jobs") or {}).items():
             if "latest" in str(job.get("runs-on", "")):
@@ -109,7 +114,7 @@ def check_inputs(root: Path) -> list[str]:
     """Each input has a description, a type, and a default unless it is required."""
     errors = []
     for name, doc in workflow_files(root).items():
-        for key, spec in (trigger(doc).get("workflow_call", {}).get("inputs") or {}).items():
+        for key, spec in call_inputs(doc).items():
             spec = spec or {}
             if not spec.get("description") or not spec.get("type"):
                 errors.append(f"{name}: input '{key}' needs a description and a type")

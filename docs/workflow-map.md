@@ -6,9 +6,9 @@ Each workflow is in `.github/workflows/`. Each one has the required input `app-n
 
 | Job | Tool | Stops the run | Artifact |
 | --- | --- | --- | --- |
-| `secret-detection` | Gitleaks, full Git history | Yes, when it finds a secret | `scan-<app-name>-gitleaks` |
-| `sast` | Semgrep | No, the gate decides | `scan-<app-name>-semgrep` |
-| `sca` | Trivy, dependency files | No, the gate decides | `scan-<app-name>-trivy-fs` |
+| `secret-detection` | Gitleaks, full Git history | Yes, when it finds a secret | `scan__<app-name>__gitleaks` |
+| `sast` | Semgrep | No, the gate decides | `scan__<app-name>__semgrep` |
+| `sca` | Trivy, dependency files | No, the gate decides | `scan__<app-name>__trivy-fs` |
 
 Input: `semgrep-config` (default `p/default`).
 
@@ -44,7 +44,7 @@ The language SAST and SCA tools stop their own job when they find a problem. The
 | `dockerfile-lint` | Hadolint | Stops at `hadolint-threshold` (default `error`) |
 | `build` | BuildKit | Image in the GitHub container registry; output `image` as `name@sha256:...` |
 | `sbom` | Trivy | Artifact `sbom-<app-name>` (CycloneDX) |
-| `image-scan` | Trivy | Artifact `scan-<app-name>-trivy-image`; the gate decides |
+| `image-scan` | Trivy | Artifact `scan__<app-name>__trivy-image`; the gate decides |
 | `sign` | Cosign keyless, `actions/attest-build-provenance` | Signature, SBOM attestation, SLSA build provenance |
 | `verify` | Cosign, `gh attestation verify` | Stops when the signature or an attestation is not valid |
 
@@ -60,4 +60,4 @@ The caller job gives these permissions: `contents: read`, `packages: write`, `id
 | `reports` | `gitleaks.json semgrep.json trivy-fs.json` | Report files. Add `trivy-image.json` for a container |
 | `allowlist` | `.scan-allowlist.yml` | Accepted findings with expiry dates |
 
-The job downloads each artifact with the name `scan-<app-name>-*`, then runs `scripts/gate.py` from the catalog at the commit of the workflow. Artifact: `gate-<app-name>`.
+The job downloads each artifact with the name `scan__<app-name>__*`, then runs `scripts/gate.py` from the catalog at the commit of the workflow. Artifact: `gate-<app-name>`.

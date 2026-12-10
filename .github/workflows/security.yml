@@ -9,8 +9,8 @@
 #   app-name        required  Short name of the application. Part of the artifact names.
 #   app-dir         "."       Folder of the application.
 #   semgrep-config  "p/default"  Semgrep rule set, or the path of a rule file.
-# Outputs (artifacts): scan-<app-name>-gitleaks, scan-<app-name>-semgrep,
-#   scan-<app-name>-trivy-fs.
+# Outputs (artifacts): scan__<app-name>__gitleaks, scan__<app-name>__semgrep,
+#   scan__<app-name>__trivy-fs.
 # Permissions that the caller job gives: contents: read.
 # Example:
 #   security:
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: scan-${{ inputs.app-name }}-gitleaks
+          name: scan__${{ inputs.app-name }}__gitleaks
           path: gitleaks.json
           if-no-files-found: error
 
@@ -79,7 +79,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: scan-${{ inputs.app-name }}-semgrep
+          name: scan__${{ inputs.app-name }}__semgrep
           path: semgrep.json
           if-no-files-found: error
 
@@ -100,6 +100,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: scan-${{ inputs.app-name }}-trivy-fs
+          name: scan__${{ inputs.app-name }}__trivy-fs
           path: trivy-fs.json
           if-no-files-found: error

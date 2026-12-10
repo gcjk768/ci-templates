@@ -76,6 +76,17 @@ def test_semgrep_native_report(tmp_path):
     assert run([write(tmp_path, "semgrep.json", {"results": [], "errors": []})])["passed"]
 
 
+def test_trivy_secret_in_an_image_blocks(tmp_path):
+    data = {"SchemaVersion": 2, "ArtifactName": "img", "Results": [{"Target": "/app/.env", "Secrets": [{"RuleID": "aws-access-key-id", "Severity": "CRITICAL"}]}]}
+    result = run([write(tmp_path, "trivy-image.json", data)])
+    assert not result["passed"] and result["blocking"][0]["ids"] == ["aws-access-key-id"]
+
+
+def test_gitlab_report_with_null_description(tmp_path):
+    data = {"vulnerabilities": [{"id": "x", "severity": "Low", "description": None}]}
+    assert run([write(tmp_path, "gl.json", data)])["passed"]
+
+
 def test_every_secret_blocks(tmp_path):
     report = write(tmp_path, "gitleaks.json", [{"RuleID": "generic-api-key", "File": "a.py", "Fingerprint": "abc:a.py:generic-api-key:1"}])
     assert not run([report])["passed"]

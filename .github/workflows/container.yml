@@ -18,7 +18,7 @@
 #   hadolint-threshold  "error"
 # Outputs:
 #   image  The image as name@sha256:... Use it in the deploy job.
-#   Artifacts: scan-<app-name>-trivy-image, sbom-<app-name>.
+#   Artifacts: scan__<app-name>__trivy-image, sbom-<app-name>.
 # Permissions that the caller job gives: contents: read, packages: write,
 #   id-token: write, attestations: write.
 # Note: a keyless signature writes the repository name and the commit to the
@@ -163,7 +163,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: scan-${{ inputs.app-name }}-trivy-image
+          name: scan__${{ inputs.app-name }}__trivy-image
           path: trivy-image.json
           if-no-files-found: error
 

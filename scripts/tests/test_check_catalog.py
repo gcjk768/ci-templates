@@ -144,6 +144,13 @@ def test_gate_that_does_not_wait_for_the_scans(tmp_path):
     assert cc.check_gate(root) == []
 
 
+def test_reusable_workflow_without_inputs_does_not_crash(tmp_path):
+    bare = HEADER + "on:\n  workflow_call:\npermissions:\n  contents: read\njobs: {}\n"
+    assert all_errors(catalog(tmp_path, {"scan.yml": bare})) == []
+    empty_spec = GOOD.replace("        description: Name.\n        type: string\n        required: true\n", "")
+    assert any("app-name" in e for e in all_errors(catalog(tmp_path, {"scan.yml": empty_spec})))
+
+
 def test_local_workflow_that_does_not_exist(tmp_path):
     caller = "on: push\npermissions:\n  contents: read\njobs:\n  a:\n    uses: ./.github/workflows/none.yml\n"
     assert "does not exist" in cc.check_local_uses(catalog(tmp_path, {"ci.yml": caller}))[0]

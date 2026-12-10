@@ -4,7 +4,7 @@
 Reads four report shapes:
   - Semgrep native JSON: {"results": [{"check_id": ..., "extra": {"severity": ...}}], "errors": [...]}
   - GitLab security report (Semgrep --gitlab-sast-output, Trivy gitlab.tpl): {"vulnerabilities": [...]}
-  - Trivy native JSON: {"SchemaVersion": 2, "Results": [{"Vulnerabilities": [...]}]}
+  - Trivy native JSON: {"SchemaVersion": 2, "Results": [{"Vulnerabilities": [...], "Secrets": [...]}]}
   - Gitleaks native JSON: [{"RuleID": ..., "Fingerprint": ...}]  (every secret counts as CRITICAL)
 
 Exit codes: 0 pass, 1 blocked by findings, 2 cannot check (the gate does not pass).
@@ -71,16 +71,24 @@ def load_findings(path: Path) -> list[dict]:
                 name,
                 [v.get("id")] + [i.get("value") for i in v.get("identifiers") or []],
                 v.get("severity", ""),
-                v.get("name") or v.get("message") or v.get("description", "")[:80],
+                v.get("name") or v.get("message") or (v.get("description") or "")[:80],
             )
             for v in data["vulnerabilities"]
         ]
     if isinstance(data, dict) and "SchemaVersion" in data and "ArtifactName" in data:  # Trivy
-        return [
+        results = data.get("Results") or []
+        vulns = [
             _finding(name, [v.get("VulnerabilityID")], v.get("Severity", ""), f"{v.get('PkgName')} {v.get('InstalledVersion')}")
-            for result in data.get("Results") or []
+            for result in results
             for v in result.get("Vulnerabilities") or []
         ]
+        # `trivy image` also looks for secrets in the image layers.
+        secrets = [
+            _finding(name, [s.get("RuleID")], s.get("Severity", ""), f"secret in {result.get('Target')}")
+            for result in results
+            for s in result.get("Secrets") or []
+        ]
+        return vulns + secrets
     raise CannotCheck(f"unknown report format: {path}")
 
 
