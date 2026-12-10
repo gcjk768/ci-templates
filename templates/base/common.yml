@@ -1,0 +1,105 @@
+# common.yml
+#
+# What it does: gives shell helpers to every template. A job gets a helper
+#   with `!reference [.helper-name, script]` as a line in its script.
+# Required variables: none for this file. Each helper lists its own.
+# Optional variables:
+#   APP_DIR          default "."     Folder of the application in the repository.
+#   CATALOG_PROJECT  default ""      Path of the catalog project, for example
+#                                    "my-group/ci-templates". Jobs that download
+#                                    a catalog script need it.
+#   CATALOG_REF      default ""      Tag of the catalog, for example "v1.0.0".
+#   ARTIFACT_EXPIRY  default "1 week"
+# Outputs: none.
+# Example consumer job:
+#   my-job:
+#     image: $IMAGE_ALPINE
+#     script:
+#       - !reference [.log-start, script]
+#       - !reference [.check-variable, script]
+#       - check_variable MY_REQUIRED_VARIABLE
+#       - !reference [.log-end, script]
+---
+include:
+  - local: /templates/base/versions.yml
+
+variables:
+  APP_DIR: "."
+  CATALOG_PROJECT: ""
+  CATALOG_REF: ""
+  ARTIFACT_EXPIRY: "1 week"
+
+# Prints one line at the start of a job. No colour variables: the helper
+# works in every file that includes common.yml.
+.log-start:
+  script:
+    - echo "== START ${CI_JOB_NAME} | ref ${CI_COMMIT_REF_NAME} | commit ${CI_COMMIT_SHORT_SHA} | dir ${APP_DIR} =="
+
+.log-end:
+  script:
+    - echo "== END ${CI_JOB_NAME} =="
+
+# Defines check_variable. The job stops with a clear message when a required
+# variable is empty.
+# Use: check_variable NAME [NAME...]
+.check-variable:
+  script:
+    - |
+      check_variable() {
+        for name in "$@"; do
+          eval "value=\${$name:-}"
+          if [ -z "$value" ]; then
+            echo "ERROR: the required variable $name is empty."
+            echo "Set it in Settings > CI/CD > Variables, or in the 'variables' section of this job."
+            exit 1
+          fi
+        done
+      }
+
+# Writes the login for the GitLab container registry to ~/.docker/config.json.
+# BuildKit, Trivy, crane and Cosign read this file.
+# Required variables: CI_REGISTRY, CI_REGISTRY_USER, CI_REGISTRY_PASSWORD
+#   (GitLab sets them when the container registry is on).
+.registry-auth:
+  script:
+    - !reference [.check-variable, script]
+    - check_variable CI_REGISTRY CI_REGISTRY_USER CI_REGISTRY_PASSWORD
+    - mkdir -p "$HOME/.docker"
+    - auth=$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')
+    - printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$auth" > "$HOME/.docker/config.json"
+
+# Gives the job a short-lived AWS identity. No long-lived keys.
+# The job must also declare the ID token:
+#   id_tokens:
+#     AWS_ID_TOKEN:
+#       aud: sts.amazonaws.com
+# Required variables: AWS_ROLE_ARN (role that trusts the GitLab OIDC provider).
+# Outputs: AWS_WEB_IDENTITY_TOKEN_FILE, AWS_ROLE_SESSION_NAME. The AWS CLI and
+#   every AWS SDK read them and assume the role.
+.oidc-aws:
+  script:
+    - !reference [.check-variable, script]
+    - check_variable AWS_ROLE_ARN AWS_ID_TOKEN
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="${TMPDIR:-/tmp}/aws-id-token"
+    - printf '%s' "$AWS_ID_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - export AWS_ROLE_SESSION_NAME="gitlab-${CI_PROJECT_ID}-${CI_PIPELINE_ID}"
+
+# Defines fetch_catalog_script. It copies a script from the catalog into the
+# current folder. In the catalog project it uses the checked-out file, so the
+# self-tests use the scripts of the commit under test.
+# Use: fetch_catalog_script gate.py
+# Required variables: CATALOG_PROJECT, CATALOG_REF (the catalog must be public).
+# Needs python3 in the job image.
+.fetch-catalog-script:
+  script:
+    - !reference [.check-variable, script]
+    - |
+      fetch_catalog_script() {
+        if [ -f "$CI_PROJECT_DIR/scripts/$1" ] && [ -f "$CI_PROJECT_DIR/templates/base/versions.yml" ]; then
+          cp "$CI_PROJECT_DIR/scripts/$1" "$1"
+          return 0
+        fi
+        check_variable CATALOG_PROJECT CATALOG_REF
+        python3 -c 'import sys, urllib.request; open(sys.argv[2], "wb").write(urllib.request.urlopen(sys.argv[1], timeout=60).read())' \
+          "${CI_SERVER_URL}/${CATALOG_PROJECT}/-/raw/${CATALOG_REF}/scripts/$1" "$1"
+      }

@@ -1,0 +1,23 @@
+# This repository is a mirror of the GitLab project, where the real pipeline
+# runs. This workflow repeats the checks that need no GitLab runner.
+---
+name: self-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: pipx install yamllint==1.38.0
+      - run: python3 -m pip install --user --break-system-packages pyyaml==6.0.4 pytest==9.2.0
+      - run: yamllint --strict .
+      - run: python3 scripts/check_catalog.py
+      - run: python3 -m pytest scripts/tests

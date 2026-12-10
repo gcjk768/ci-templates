@@ -1,0 +1,51 @@
+# gate.yml
+#
+# What it does: stops the pipeline before production when a scan report has a
+#   finding at or above GATE_SEVERITY. The gate also stops when it cannot read
+#   a report: a gate that cannot read its input must not pass.
+# Required variables:
+#   CATALOG_PROJECT, CATALOG_REF  so the job can download scripts/gate.py.
+# Optional variables:
+#   GATE_ENABLED    default "true"      The only accepted "on" value is "true".
+#                                       Use it in the rules of the consumer job.
+#   GATE_SEVERITY   default "CRITICAL"  UNKNOWN, INFO, LOW, MEDIUM, HIGH or CRITICAL.
+#   GATE_REPORTS    default "gitleaks.json gl-sast-report.json trivy-fs.json"
+#                   Space-separated report files. Add trivy-image.json for a
+#                   container repository.
+#   GATE_ALLOWLIST  default ".scan-allowlist.yml"  Accepted findings, each with an
+#                   expiry date. The file is optional.
+# Outputs: gate-result.json.
+# Example consumer job:
+#   hard-gate:
+#     extends: .hard-gate
+#     stage: gate
+#     rules:
+#       - if: $GATE_ENABLED == "true"
+---
+include:
+  - local: /templates/base/common.yml
+
+variables:
+  GATE_ENABLED: "true"
+
+.hard-gate:
+  image: $IMAGE_PYTHON
+  allow_failure: false
+  variables:
+    GATE_SEVERITY: "CRITICAL"
+    GATE_REPORTS: "gitleaks.json gl-sast-report.json trivy-fs.json"
+    GATE_ALLOWLIST: ".scan-allowlist.yml"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  script:
+    - !reference [.log-start, script]
+    - !reference [.fetch-catalog-script, script]
+    - fetch_catalog_script gate.py
+    - pip install --quiet "pyyaml==$PYYAML_VERSION"
+    - python3 gate.py --severity "$GATE_SEVERITY" --allowlist "$GATE_ALLOWLIST"
+      --output gate-result.json $GATE_REPORTS
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - gate-result.json

@@ -1,0 +1,126 @@
+# python.yml
+#
+# What it does: builds, lints, tests and audits a Python application that
+#   uses pip and a requirements file.
+# Required variables: none.
+# Optional variables:
+#   PYTHON_REQUIREMENTS      default "requirements.txt"      Run-time dependencies.
+#   PYTHON_DEV_REQUIREMENTS  default "requirements-dev.txt"  Test dependencies
+#                                                            (pytest, pytest-cov).
+#   PYTHON_SRC               default "."    Folder that Ruff, mypy and Bandit read.
+#   PYTHON_COV_SOURCE        default "."    Package that pytest-cov measures.
+#   BANDIT_EXCLUDE           default "./tests,./.venv"
+#   BANDIT_LEVEL             default "medium"  Lowest severity that fails the job.
+# Outputs: gl-code-quality-ruff.json (reports: codequality), junit.xml
+#   (reports: junit), coverage.xml (reports: coverage_report), bandit.json,
+#   pip-audit.json.
+# Cache: pip download cache, keyed on requirements.txt at the repository root.
+#   When APP_DIR is not ".", set cache:key:files in the consumer job.
+# Example consumer job:
+#   unit-test:
+#     extends: .python-test
+#     stage: test
+---
+include:
+  - local: /templates/base/common.yml
+
+.python-base:
+  image: $IMAGE_PYTHON
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    PYTHON_REQUIREMENTS: "requirements.txt"
+    PYTHON_DEV_REQUIREMENTS: "requirements-dev.txt"
+    PYTHON_SRC: "."
+  cache:
+    key:
+      files:
+        - requirements.txt
+      prefix: python
+    paths:
+      - .pip-cache
+
+.python-build:
+  extends: .python-base
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - pip install -r "$PYTHON_REQUIREMENTS"
+    - python -m compileall -q "$PYTHON_SRC"
+    - !reference [.log-end, script]
+
+.python-lint:
+  extends: .python-base
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - pip install -r "$PYTHON_REQUIREMENTS" "ruff==$RUFF_VERSION" "mypy==$MYPY_VERSION"
+    - ruff check --exit-zero --output-format gitlab --output-file "$CI_PROJECT_DIR/gl-code-quality-ruff.json" "$PYTHON_SRC"
+    - ruff check "$PYTHON_SRC"
+    - ruff format --check "$PYTHON_SRC"
+    - mypy "$PYTHON_SRC"
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - gl-code-quality-ruff.json
+    reports:
+      codequality: gl-code-quality-ruff.json
+
+.python-test:
+  extends: .python-base
+  variables:
+    PYTHON_COV_SOURCE: "."
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - pip install -r "$PYTHON_REQUIREMENTS" -r "$PYTHON_DEV_REQUIREMENTS"
+    - python -m pytest --junitxml=junit.xml --cov="$PYTHON_COV_SOURCE" --cov-report=term --cov-report=xml:coverage.xml
+    - !reference [.log-end, script]
+  coverage: '/^TOTAL.+?(\d+(?:\.\d+)?)%$/'
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - $APP_DIR/junit.xml
+      - $APP_DIR/coverage.xml
+    reports:
+      junit: $APP_DIR/junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: $APP_DIR/coverage.xml
+
+.python-sast:
+  extends: .python-base
+  variables:
+    BANDIT_EXCLUDE: "./tests,./.venv"
+    BANDIT_LEVEL: "medium"
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - pip install "bandit==$BANDIT_VERSION"
+    - bandit -r "$PYTHON_SRC" -x "$BANDIT_EXCLUDE" --severity-level "$BANDIT_LEVEL" --exit-zero
+      -f json -o "$CI_PROJECT_DIR/bandit.json"
+    - bandit -r "$PYTHON_SRC" -x "$BANDIT_EXCLUDE" --severity-level "$BANDIT_LEVEL"
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - bandit.json
+
+.python-sca:
+  extends: .python-base
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - pip install "pip-audit==$PIP_AUDIT_VERSION"
+    - pip-audit -r "$PYTHON_REQUIREMENTS" -f json -o "$CI_PROJECT_DIR/pip-audit.json" || true
+    - pip-audit -r "$PYTHON_REQUIREMENTS"
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - pip-audit.json

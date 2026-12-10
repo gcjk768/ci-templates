@@ -1,0 +1,153 @@
+# container.yml
+#
+# What it does: checks and signs a container image.
+#   .hadolint          lints the Dockerfile.
+#   .trivy-image-scan  scans the pushed image for vulnerabilities.
+#   .trivy-image-sbom  writes a CycloneDX SBOM of the pushed image.
+#   .cosign-sign       signs the image and attests the SBOM and the build
+#                      provenance. Keyless: GitLab gives the identity (OIDC).
+#   .cosign-verify     checks the signature and the attestations.
+# Required variables:
+#   IMAGE_DIGEST_REF  image as "registry/path@sha256:...". The job
+#                     .buildkit-build gives it through its dotenv report.
+# Optional variables:
+#   DOCKERFILE                  default "Dockerfile"  Path below APP_DIR.
+#   HADOLINT_FAILURE_THRESHOLD  default "error"
+#   COSIGN_IDENTITY_REGEXP      default: this project on this GitLab server.
+# Outputs:
+#   gl-code-quality-hadolint.json      (reports: codequality)
+#   trivy-image.json                   native report (the gate reads it)
+#   gl-container-scanning-report.json  (reports: container_scanning)
+#   sbom.cdx.json                      (reports: cyclonedx)
+#   provenance.json                    SLSA provenance predicate
+# Note: keyless signing writes the project path and the commit to the public
+#   Sigstore transparency log.
+# Example consumer jobs:
+#   image-scan:
+#     extends: .trivy-image-scan
+#     stage: image-scan
+#   image-sign:
+#     extends: .cosign-sign
+#     stage: sign
+---
+include:
+  - local: /templates/base/common.yml
+  - local: /templates/sec/sca.yml
+
+.hadolint:
+  image: $IMAGE_HADOLINT
+  variables:
+    DOCKERFILE: "Dockerfile"
+    HADOLINT_FAILURE_THRESHOLD: "error"
+  script:
+    - !reference [.log-start, script]
+    - hadolint --no-fail --format gitlab_codeclimate "$APP_DIR/$DOCKERFILE" > gl-code-quality-hadolint.json
+    - hadolint --failure-threshold "$HADOLINT_FAILURE_THRESHOLD" "$APP_DIR/$DOCKERFILE"
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - gl-code-quality-hadolint.json
+    reports:
+      codequality: gl-code-quality-hadolint.json
+
+.trivy-image-scan:
+  extends: .trivy-base
+  script:
+    - !reference [.log-start, script]
+    - !reference [.check-variable, script]
+    - check_variable IMAGE_DIGEST_REF
+    - export TRIVY_USERNAME="$CI_REGISTRY_USER" TRIVY_PASSWORD="$CI_REGISTRY_PASSWORD"
+    - trivy image --format json --output trivy-image.json "$IMAGE_DIGEST_REF"
+    - trivy convert --format table trivy-image.json
+    - trivy convert --format template --template "@/contrib/gitlab.tpl"
+      --output gl-container-scanning-report.json trivy-image.json
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - trivy-image.json
+      - gl-container-scanning-report.json
+    reports:
+      container_scanning: gl-container-scanning-report.json
+
+.trivy-image-sbom:
+  extends: .trivy-base
+  script:
+    - !reference [.log-start, script]
+    - !reference [.check-variable, script]
+    - check_variable IMAGE_DIGEST_REF
+    - export TRIVY_USERNAME="$CI_REGISTRY_USER" TRIVY_PASSWORD="$CI_REGISTRY_PASSWORD"
+    - trivy image --format cyclonedx --output sbom.cdx.json "$IMAGE_DIGEST_REF"
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - sbom.cdx.json
+    reports:
+      cyclonedx: sbom.cdx.json
+
+.cosign-base:
+  image: $IMAGE_ALPINE
+  variables:
+    COSIGN_YES: "true"
+    COSIGN_IDENTITY_REGEXP: "^${CI_SERVER_URL}/${CI_PROJECT_PATH}//"
+
+.cosign-sign:
+  extends: .cosign-base
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  script:
+    - !reference [.log-start, script]
+    - apk add --no-cache cosign
+    - !reference [.registry-auth, script]
+    - check_variable IMAGE_DIGEST_REF
+    - test -f sbom.cdx.json || { echo "ERROR sbom.cdx.json is missing. Run .trivy-image-sbom in an earlier stage."; exit 1; }
+    - cosign sign "$IMAGE_DIGEST_REF"
+    - cosign attest --type cyclonedx --predicate sbom.cdx.json "$IMAGE_DIGEST_REF"
+    - |
+      cat > provenance.json <<EOF
+      {
+        "buildDefinition": {
+          "buildType": "https://gitlab.com/gitlab-org/gitlab-runner/-/blob/main/PROVENANCE.md",
+          "externalParameters": {
+            "source": "${CI_PROJECT_URL}",
+            "ref": "${CI_COMMIT_REF_NAME}",
+            "entryPoint": "${CI_CONFIG_PATH}"
+          },
+          "resolvedDependencies": [
+            { "uri": "git+${CI_PROJECT_URL}", "digest": { "gitCommit": "${CI_COMMIT_SHA}" } }
+          ]
+        },
+        "runDetails": {
+          "builder": { "id": "${CI_SERVER_URL}/${CI_PROJECT_PATH}/-/pipelines/${CI_PIPELINE_ID}" },
+          "metadata": { "invocationId": "${CI_JOB_URL}" }
+        }
+      }
+      EOF
+    - cosign attest --type slsaprovenance1 --predicate provenance.json "$IMAGE_DIGEST_REF"
+    - !reference [.log-end, script]
+  artifacts:
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - provenance.json
+
+.cosign-verify:
+  extends: .cosign-base
+  script:
+    - !reference [.log-start, script]
+    - apk add --no-cache cosign
+    - !reference [.registry-auth, script]
+    - check_variable IMAGE_DIGEST_REF
+    - cosign verify --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP"
+      --certificate-oidc-issuer "$CI_SERVER_URL" "$IMAGE_DIGEST_REF" > /dev/null
+    - cosign verify-attestation --type cyclonedx --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP"
+      --certificate-oidc-issuer "$CI_SERVER_URL" "$IMAGE_DIGEST_REF" > /dev/null
+    - cosign verify-attestation --type slsaprovenance1 --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP"
+      --certificate-oidc-issuer "$CI_SERVER_URL" "$IMAGE_DIGEST_REF" > /dev/null
+    - echo "Signature, SBOM attestation and provenance attestation are valid for $IMAGE_DIGEST_REF"
+    - !reference [.log-end, script]

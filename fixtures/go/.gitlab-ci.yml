@@ -1,0 +1,92 @@
+# Self-test pipeline for the Go fixture. This fixture also has a container:
+# build, SBOM, image scan, signature, and signature check in the gate stage.
+# The catalog pipeline starts it as a child pipeline. It is also an example of
+# a consumer pipeline: each job extends a hidden job and adds only the stage.
+---
+include:
+  - local: /templates/dev/go.yml
+  - local: /templates/dev/container-build.yml
+  - local: /templates/sec/secret-detection.yml
+  - local: /templates/sec/sast.yml
+  - local: /templates/sec/sca.yml
+  - local: /templates/sec/container.yml
+  - local: /templates/ops/gate.yml
+
+variables:
+  APP_DIR: fixtures/go
+  IMAGE_NAME: $CI_REGISTRY_IMAGE/fixture-go
+
+stages: [lint, build, sast, sca, test, package, image-scan, sign, gate]
+
+# GitLab does not accept a variable in cache:key:files, so the path is fixed here.
+.app-cache:
+  cache:
+    key:
+      files:
+        - fixtures/go/go.mod
+      prefix: go
+
+secret-detection:
+  extends: .gitleaks-scan
+  stage: .pre
+
+lint:
+  extends: [.go-lint, .app-cache]
+  stage: lint
+
+dockerfile-lint:
+  extends: .hadolint
+  stage: lint
+
+build:
+  extends: [.go-build, .app-cache]
+  stage: build
+
+sast-semgrep:
+  extends: .semgrep-sast
+  stage: sast
+
+sast-gosec:
+  extends: [.go-sast, .app-cache]
+  stage: sast
+
+sca-trivy:
+  extends: .trivy-fs-sca
+  stage: sca
+
+sca-govulncheck:
+  extends: [.go-sca, .app-cache]
+  stage: sca
+
+unit-test:
+  extends: [.go-test, .app-cache]
+  stage: test
+
+container-build:
+  extends: .buildkit-build
+  stage: package
+
+image-sbom:
+  extends: .trivy-image-sbom
+  stage: package
+  needs: [container-build]
+
+image-scan:
+  extends: .trivy-image-scan
+  stage: image-scan
+
+image-sign:
+  extends: .cosign-sign
+  stage: sign
+
+verify-signature:
+  extends: .cosign-verify
+  stage: gate
+
+hard-gate:
+  extends: .hard-gate
+  stage: gate
+  variables:
+    GATE_REPORTS: "gitleaks.json gl-sast-report.json trivy-fs.json trivy-image.json"
+  rules:
+    - if: $GATE_ENABLED == "true"

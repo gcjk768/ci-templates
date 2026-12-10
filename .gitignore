@@ -1,0 +1,41 @@
+# Local pipeline runs (gitlab-ci-local) and tool caches
+.gitlab-ci-local/
+.trivy-cache/
+.pip-cache/
+.npm/
+.go/
+.m2/
+node_modules/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+target/
+coverage/
+coverage.out
+coverage.xml
+junit.xml
+
+# Scan reports written by the jobs
+gitleaks.json
+semgrep.json
+gl-*.json
+trivy-*.json
+sbom.cdx.json
+npm-audit.json
+pip-audit.json
+bandit.json
+gosec.json
+govulncheck.txt
+gate-result.json
+gate.py
+!scripts/gate.py
+build.env
+image-digest.txt
+buildkit-metadata.json
+provenance.json
+
+# Secrets never go into the repository
+.env
+*.key
+*.pem

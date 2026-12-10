@@ -1,0 +1,59 @@
+# sca.yml
+#
+# What it does: scans the dependencies of the application with Trivy.
+#   .trivy-fs-sca      finds known vulnerabilities in lock files and manifests.
+#   .trivy-fs-license  lists the licence of each dependency.
+#   The jobs report findings; the hard gate decides.
+# Required variables: none.
+# Optional variables:
+#   TRIVY_SEVERITY  default "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"  Severities to report.
+# Outputs:
+#   trivy-fs.json       native Trivy vulnerability report (the gate reads it).
+#   trivy-license.json  native Trivy licence report.
+# Known limit: Trivy has no GitLab dependency_scanning format for a folder scan.
+# Example consumer job:
+#   sca-trivy:
+#     extends: .trivy-fs-sca
+#     stage: sca
+---
+include:
+  - local: /templates/base/common.yml
+
+.trivy-base:
+  image:
+    name: $IMAGE_TRIVY
+    entrypoint: [""]
+  variables:
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.trivy-cache"
+    TRIVY_NO_PROGRESS: "true"
+    TRIVY_SEVERITY: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
+  cache:
+    key: trivy-db
+    paths:
+      - .trivy-cache
+
+.trivy-fs-sca:
+  extends: .trivy-base
+  script:
+    - !reference [.log-start, script]
+    - trivy fs --scanners vuln --skip-dirs .trivy-cache --format json --output trivy-fs.json "$APP_DIR"
+    - trivy convert --format table trivy-fs.json
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - trivy-fs.json
+
+.trivy-fs-license:
+  extends: .trivy-base
+  script:
+    - !reference [.log-start, script]
+    - trivy fs --scanners license --skip-dirs .trivy-cache --format json --output trivy-license.json "$APP_DIR"
+    - trivy convert --format table trivy-license.json
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - trivy-license.json

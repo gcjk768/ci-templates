@@ -1,0 +1,111 @@
+# go.yml
+#
+# What it does: builds, lints, tests and audits a Go module.
+# Required variables: none.
+# Optional variables:
+#   GO_PACKAGES  default "./..."  Packages that the jobs read.
+# Outputs: gl-code-quality-golangci.json (reports: codequality), junit.xml
+#   (reports: junit), coverage.xml (reports: coverage_report), gosec.json,
+#   govulncheck.txt.
+# Cache: Go module cache, keyed on go.sum at the repository root. When APP_DIR
+#   is not ".", set cache:key:files in the consumer job.
+# Example consumer job:
+#   unit-test:
+#     extends: .go-test
+#     stage: test
+---
+include:
+  - local: /templates/base/common.yml
+
+.go-base:
+  image: $IMAGE_GOLANG
+  variables:
+    GOPATH: "$CI_PROJECT_DIR/.go"
+    GOFLAGS: "-buildvcs=false"
+    GO_PACKAGES: "./..."
+  cache:
+    key:
+      files:
+        - go.sum
+      prefix: go
+    paths:
+      - .go/pkg/mod
+
+.go-build:
+  extends: .go-base
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - go build $GO_PACKAGES
+    - !reference [.log-end, script]
+
+.go-lint:
+  extends: .go-base
+  image: $IMAGE_GOLANGCI
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - unformatted=$(gofmt -l .)
+    - test -z "$unformatted" || { echo "ERROR gofmt must format these files:"; echo "$unformatted"; exit 1; }
+    - golangci-lint run --output.code-climate.path "$CI_PROJECT_DIR/gl-code-quality-golangci.json" $GO_PACKAGES
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - gl-code-quality-golangci.json
+    reports:
+      codequality: gl-code-quality-golangci.json
+
+.go-test:
+  extends: .go-base
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - go run "gotest.tools/gotestsum@$GOTESTSUM_VERSION" --junitfile junit.xml --
+      -coverprofile=coverage.out -covermode=atomic $GO_PACKAGES
+    - go tool cover -func=coverage.out
+    - go run "github.com/boumenot/gocover-cobertura@$GOCOVER_COBERTURA_VERSION" < coverage.out > coverage.xml
+    - !reference [.log-end, script]
+  coverage: '/total:\s+\(statements\)\s+(\d+(?:\.\d+)?)%/'
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - $APP_DIR/junit.xml
+      - $APP_DIR/coverage.xml
+    reports:
+      junit: $APP_DIR/junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: $APP_DIR/coverage.xml
+
+.go-sast:
+  extends: .go-base
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - go run "github.com/securego/gosec/v2/cmd/gosec@$GOSEC_VERSION" -fmt json
+      -out "$CI_PROJECT_DIR/gosec.json" -stdout $GO_PACKAGES
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - gosec.json
+
+.go-sca:
+  extends: .go-base
+  script:
+    - !reference [.log-start, script]
+    - cd "$APP_DIR"
+    - rc=0
+    - go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" $GO_PACKAGES > "$CI_PROJECT_DIR/govulncheck.txt" 2>&1 || rc=$?
+    - cat "$CI_PROJECT_DIR/govulncheck.txt"
+    - test "$rc" -eq 0
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - govulncheck.txt

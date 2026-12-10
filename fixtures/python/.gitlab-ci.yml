@@ -1,0 +1,62 @@
+# Self-test pipeline for the Python fixture.
+# The catalog pipeline starts it as a child pipeline. It is also an example of
+# a consumer pipeline: each job extends a hidden job and adds only the stage.
+---
+include:
+  - local: /templates/dev/python.yml
+  - local: /templates/sec/secret-detection.yml
+  - local: /templates/sec/sast.yml
+  - local: /templates/sec/sca.yml
+  - local: /templates/ops/gate.yml
+
+variables:
+  APP_DIR: fixtures/python
+  PYTHON_COV_SOURCE: app
+
+stages: [lint, build, sast, sca, test, gate]
+
+# GitLab does not accept a variable in cache:key:files, so the path is fixed here.
+.app-cache:
+  cache:
+    key:
+      files:
+        - fixtures/python/requirements.txt
+      prefix: python
+
+secret-detection:
+  extends: .gitleaks-scan
+  stage: .pre
+
+lint:
+  extends: [.python-lint, .app-cache]
+  stage: lint
+
+build:
+  extends: [.python-build, .app-cache]
+  stage: build
+
+sast-semgrep:
+  extends: .semgrep-sast
+  stage: sast
+
+sast-bandit:
+  extends: [.python-sast, .app-cache]
+  stage: sast
+
+sca-trivy:
+  extends: .trivy-fs-sca
+  stage: sca
+
+sca-pip-audit:
+  extends: [.python-sca, .app-cache]
+  stage: sca
+
+unit-test:
+  extends: [.python-test, .app-cache]
+  stage: test
+
+hard-gate:
+  extends: .hard-gate
+  stage: gate
+  rules:
+    - if: $GATE_ENABLED == "true"

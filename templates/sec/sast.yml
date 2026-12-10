@@ -1,0 +1,35 @@
+# sast.yml
+#
+# What it does: runs Semgrep on the source code. It works for every language
+#   in the catalog. The job reports findings; the hard gate decides.
+# Required variables: none.
+# Optional variables:
+#   SEMGREP_CONFIG  default "p/default"  Semgrep rule set, or a path of a rule file.
+# Outputs:
+#   gl-sast-report.json  GitLab SAST report (reports: sast).
+#   semgrep.json         native Semgrep report.
+# Example consumer job:
+#   sast-semgrep:
+#     extends: .semgrep-sast
+#     stage: sast
+---
+include:
+  - local: /templates/base/common.yml
+
+.semgrep-sast:
+  image: $IMAGE_SEMGREP
+  variables:
+    SEMGREP_CONFIG: "p/default"
+  script:
+    - !reference [.log-start, script]
+    - semgrep scan --config "$SEMGREP_CONFIG" --metrics=off
+      --gitlab-sast-output=gl-sast-report.json --json-output=semgrep.json "$APP_DIR"
+    - !reference [.log-end, script]
+  artifacts:
+    when: always
+    expire_in: $ARTIFACT_EXPIRY
+    paths:
+      - gl-sast-report.json
+      - semgrep.json
+    reports:
+      sast: gl-sast-report.json
